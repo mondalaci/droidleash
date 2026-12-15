@@ -93,9 +93,13 @@ What it needs and why:
 
 Two things worth knowing, both learned the hard way:
 
+- **`ACCESS_LOCAL_NETWORK` is a runtime permission from Android 16.** Declaring it is not enough:
+  without the grant, LAN sockets time out while loopback and the internet keep working — and a
+  system app that holds the grant reaches the same host, which makes it look like anything but a
+  permission problem. The app requests it alongside SMS and phone permissions.
 - **Android picks a default network per app**, and it is not always Wi-Fi. With mobile data up, a
-  private address is unroutable and `connect()` simply times out; the app therefore binds its
-  socket to the Wi-Fi/Ethernet network explicitly instead of trusting the default route.
+  private address is unroutable; the app therefore binds its socket to the Wi-Fi/Ethernet network
+  explicitly instead of trusting the default route.
 - **Cleartext `ws://` is blocked by default** for targetSdk 28+; `usesCleartextTraffic` is set
   deliberately, since the bridge never leaves the LAN.
 

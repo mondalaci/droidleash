@@ -43,6 +43,9 @@ class MainActivity : android.app.Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        // Android 16+: without this the LAN is unreachable and connects just time out.
+        // Declared unconditionally; requesting it on older versions is a no-op.
+        add("android.permission.ACCESS_LOCAL_NETWORK")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
