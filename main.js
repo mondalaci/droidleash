@@ -9,6 +9,7 @@ const fs = require("fs");
 const os = require("os");
 const { Store } = require("./lib/store");
 const { openDb } = require("./lib/db");
+const { Bridge } = require("./lib/bridge");
 
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "smsbridge.sock");
 const MARK_READ_ACCEL = "Control+Alt+R";
@@ -17,6 +18,7 @@ const LIST_MAX = 560;
 
 let store = null;
 let muted = false;
+let bridge = null;
 let bridgeConnected = false;
 let filter = "unread";
 let tray = null;
@@ -225,12 +227,9 @@ function requestCall(idOrNumber) {
     console.log(`call-out to ${target} requested, but no phone is connected`);
     return { ok: false, error: "no phone connected", target };
   }
-  logCallOut(target);
-  return { ok: true, target };
-}
-
-function logCallOut(target) {
+  bridge.send({ t: "call", number: target, id: msg ? msg.id : null });
   console.log(`call-out -> ${target}`);
+  return { ok: true, target };
 }
 
 // ---------------------------------------------------------------- socket
@@ -290,6 +289,16 @@ function handleCommand(cmd) {
         return { ok: true, path: cmd.path, size: target.getContentSize() };
       });
     }
+    case "reply": {
+      const m = store.get(Number(cmd.id));
+      if (!m) return { ok: false, error: "no such message" };
+      if (!bridgeConnected) return { ok: false, error: "no phone connected" };
+      bridge.send({ t: "send-sms", to: m.sender, text: cmd.text, id: m.id });
+      markRead(m.id, "replied via cli");
+      return { ok: true, to: m.sender };
+    }
+    case "bridge-info":
+      return { ok: true, ...bridge.info() };
     case "call-out":
       return { ok: true, ...requestCall(cmd.id || cmd.number) };
     case "eval":
@@ -368,8 +377,15 @@ ipcMain.on("card-action", (e, msg) => {
     clipboard.writeText(msg.code);
     markRead(msg.id, "copy from card");
   } else if (msg.action === "sent") {
-    console.log(`reply to ${msg.id}: ${JSON.stringify(msg.text)}`);
-    markRead(msg.id, "replied");
+    const m = store.get(msg.id);
+    if (!m) return;
+    if (!bridgeConnected) {
+      console.log(`reply to ${m.sender} dropped: no phone connected`);
+      return;
+    }
+    bridge.send({ t: "send-sms", to: m.sender, text: msg.text, id: m.id });
+    console.log(`reply -> ${m.sender}: ${JSON.stringify(msg.text)}`);
+    markRead(m.id, "replied");
     card.close();
   } else if (msg.action === "resize") {
     const h = Math.max(120, Math.min(760, Math.round(msg.value)));
@@ -388,6 +404,29 @@ if (!app.requestSingleInstanceLock()) {
     store = new Store(openDb(path.join(app.getPath("userData"), "smsbridge.db")));
     muted = store.setting("muted", "0") === "1";
     console.log(`db: ${store.messages.length} messages, ${store.unreadCount} unread, muted=${muted}`);
+    let port = Number(store.setting("bridge_port", "8787"));
+    let token = store.setting("bridge_token", null);
+    if (!token) {
+      token = require("crypto").randomBytes(16).toString("hex");
+      store.setSetting("bridge_token", token);
+    }
+    bridge = new Bridge({
+      port,
+      token,
+      onEvent: (ev) => {
+        if (ev.type === "sms") deliver({ sender: ev.sender, text: ev.text });
+        else if (ev.type === "missed-call") deliver({ sender: ev.sender, text: "", kind: "missed-call" });
+      },
+      onClientsChanged: (n) => {
+        bridgeConnected = n > 0;
+        console.log(`bridge: ${n} phone(s) connected`);
+        pushState();
+      },
+    });
+    const info = bridge.info();
+    console.log(`bridge listening on ${info.port}, token ${token}`);
+    info.addresses.forEach((a) => console.log(`  reachable at ${a.address}:${info.port} (${a.iface})`));
+
     await createIconRenderer();
     buildTray(nativeImage.createFromDataURL(await iconWin.webContents.executeJavaScript("drawIcon(0,false,48)")));
     await refreshTray();
@@ -398,6 +437,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", (e) => e.preventDefault());
   app.on("before-quit", () => { app.isQuitting = true; });
   app.on("will-quit", () => {
+    if (bridge) bridge.close();
     globalShortcut.unregisterAll();
     try { fs.unlinkSync(SOCK); } catch {}
   });

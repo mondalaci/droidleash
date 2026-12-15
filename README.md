@@ -64,6 +64,41 @@ one JSON object per line, and are answered on the same connection:
 {"cmd":"call-out","number":"+36301234567"}
 ```
 
+## The Android app
+
+A sideloaded Kotlin app (`android/`) that keeps one WebSocket to the desktop and forwards
+SMS as they arrive. It is not on Google Play and cannot be: Play restricts the SMS permission
+group to apps that are the device's default SMS handler, which a mirroring companion has no
+business becoming. `adb install` is the distribution channel.
+
+```sh
+cd android
+ANDROID_HOME=~/Android/Sdk ~/Android/gradle-8.10.2/bin/gradle :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+In the app: paste the host, port and token that the desktop prints at startup (or ask it with
+`node cli.js bridge-info`), then grant permissions and allow background operation. Opening the
+app connects it.
+
+What it needs and why:
+
+| Permission | Why |
+|---|---|
+| `RECEIVE_SMS` | `SMS_RECEIVED` still reaches sideloaded apps; only `SMS_DELIVER` is the default handler's |
+| `READ_SMS`, `SEND_SMS` | history and replies |
+| `READ_PHONE_STATE`, `READ_CALL_LOG` | missed calls (the state listener no longer reports numbers) |
+| `CALL_PHONE` | placing a call when the desktop asks |
+| `ACCESS_LOCAL_NETWORK` | Android 16+; open at target 36, gated from 37 |
+
+Two things worth knowing, both learned the hard way:
+
+- **Android picks a default network per app**, and it is not always Wi-Fi. With mobile data up, a
+  private address is unroutable and `connect()` simply times out; the app therefore binds its
+  socket to the Wi-Fi/Ethernet network explicitly instead of trusting the default route.
+- **Cleartext `ws://` is blocked by default** for targetSdk 28+; `usesCleartextTraffic` is set
+  deliberately, since the bridge never leaves the LAN.
+
 ## Roadmap
 
 - Android bridge: SMS in, SMS out, missed calls, call initiation — **LAN only** by design, no
