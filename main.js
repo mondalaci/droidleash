@@ -289,6 +289,13 @@ function handleCommand(cmd) {
         return { ok: true, path: cmd.path, size: target.getContentSize() };
       });
     }
+    case "clear": {
+      const n = store.clear();
+      for (const c of [...cards]) { try { c.close(); } catch {} }
+      console.log(`cleared ${n} messages`);
+      afterChange();
+      return { ok: true, cleared: n };
+    }
     case "reply": {
       const m = store.get(Number(cmd.id));
       if (!m) return { ok: false, error: "no such message" };

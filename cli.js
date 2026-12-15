@@ -33,6 +33,7 @@ const [cmd, ...args] = process.argv.slice(2);
       case "unmute": out = await call({ cmd: "set-mute", muted: false }); break;
       case "status": out = await call({ cmd: "status" }); break;
       case "size": out = await call({ cmd: "size" }); break;
+      case "clear": out = await call({ cmd: "clear" }); break;
       case "reply": out = await call({ cmd: "reply", id: args[0], text: args.slice(1).join(" ") }); break;
       case "bridge-info": out = await call({ cmd: "bridge-info" }); break;
       case "call-out": out = await call({ cmd: "call-out", number: args[0] }); break;
