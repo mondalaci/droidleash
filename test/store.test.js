@@ -29,6 +29,73 @@ test("messages and unread state survive reopening the database", () => {
   assert.strictEqual(reopened.unreadCount, 0);
 });
 
+test("recent senders collapse to one entry each, newest first", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.add({ sender: "Anna", text: "elso", avatar: "/a.png" });
+  store.add({ sender: "Bence", text: "masodik" });
+  store.add({ sender: "Anna", text: "harmadik", avatar: "/b.png" });
+  const people = store.contacts();
+  assert.deepStrictEqual(people.map((c) => c.sender), ["Anna", "Bence"]);
+  assert.strictEqual(people[0].avatar, "/b.png");          // newest avatar wins
+  assert.strictEqual(people[1].avatar, null);
+  assert.strictEqual(store.contacts(1).length, 1);         // capped
+  db.close();
+});
+
+test("phone book syncs, pins, reorders, and survives a re-sync", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.syncContacts([
+    { key: "36301112233", name: "Anna", number: "+36 30 111 2233", photo: "/a.jpg" },
+    { key: "36304445566", name: "Bence", number: "+36 30 444 5566" },
+    { key: "36307778899", name: "Kata", number: "+36 30 777 8899" },
+  ]);
+  assert.strictEqual(store.phonebook().length, 3);
+  assert.strictEqual(store.strip().length, 0);             // nothing pinned yet
+
+  store.pin("36304445566");
+  store.pin("36301112233");
+  assert.deepStrictEqual(store.strip().map((c) => c.name), ["Bence", "Anna"]);
+
+  store.reorderStrip(["36301112233", "36304445566"]);
+  assert.deepStrictEqual(store.strip().map((c) => c.name), ["Anna", "Bence"]);
+  assert.strictEqual(store.snapshot("all").contacts.length, 2);
+
+  // a re-sync without a photo keeps the one already cached, and keeps the pins
+  const res = store.syncContacts([
+    { key: "36301112233", name: "Anna K.", number: "+36 30 111 2233" },
+    { key: "36304445566", name: "Bence", number: "+36 30 444 5566" },
+  ]);
+  assert.strictEqual(res.removed.length, 1);
+  assert.strictEqual(store.phonebook().length, 2);
+  assert.deepStrictEqual(store.strip().map((c) => c.name), ["Anna K.", "Bence"]);
+  assert.strictEqual(store.getContact("36301112233").avatar, "/a.jpg");
+
+  store.unpin("36301112233");
+  assert.deepStrictEqual(store.strip().map((c) => c.name), ["Bence"]);
+  db.close();
+});
+
+test("a message row borrows the phone-book photo by name or number", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.syncContacts([
+    { key: "36301112233", name: "Anna", number: "+36 30 111 2233", photo: "/anna.jpg" },
+    { key: "36304445566", name: "Bence", number: "+36 30 444 5566" },
+  ]);
+  assert.strictEqual(store.photoFor("Anna"), "/anna.jpg");
+  assert.strictEqual(store.photoFor("+36 30 111 2233"), "/anna.jpg");
+  assert.strictEqual(store.photoFor("Bence"), null);        // in the book, but no photo
+  assert.strictEqual(store.photoFor("Ismeretlen"), null);
+
+  store.add({ sender: "Anna", text: "szia" });
+  assert.strictEqual(store.snapshot("all").messages[0].avatar, "/anna.jpg");
+  assert.strictEqual(store.findContact("Anna").number, "+36 30 111 2233");
+  assert.strictEqual(store.findContact("36301112233").name, "Anna");
+  db.close();
+});
+
 test("settings round-trip", () => {
   const { db } = tempDb();
   const store = new Store(db);

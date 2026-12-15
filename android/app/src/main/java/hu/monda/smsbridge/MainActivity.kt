@@ -32,6 +32,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var port: EditText
     private lateinit var token: EditText
     private val handler = Handler(Looper.getMainLooper())
+    private var asked = false
 
     private val wanted = buildList {
         add(Manifest.permission.RECEIVE_SMS)
@@ -40,6 +41,7 @@ class MainActivity : android.app.Activity() {
         add(Manifest.permission.READ_PHONE_STATE)
         add(Manifest.permission.READ_CALL_LOG)
         add(Manifest.permission.CALL_PHONE)
+        add(Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -109,6 +111,11 @@ class MainActivity : android.app.Activity() {
     override fun onResume() {
         super.onResume()
         tick()
+        // the permission dialogs only appear with the app in front, so ask on the way in
+        if (!asked) {
+            asked = true
+            askPermissions()
+        }
     }
 
     override fun onPause() {

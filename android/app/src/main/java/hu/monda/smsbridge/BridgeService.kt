@@ -12,9 +12,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.telecom.TelecomManager
 import android.util.Log
 import android.provider.CallLog
 import android.telephony.PhoneStateListener
@@ -28,6 +30,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -200,9 +203,11 @@ class BridgeService : Service() {
                 status = "connected to ${prefs.host}:${prefs.port}"
                 updateNotification()
                 flushPending()
+                sendContacts()
             }
             "send-sms" -> sendSms(msg.optString("to"), msg.optString("text"))
             "call" -> placeCall(msg.optString("number"))
+            "sync-contacts" -> sendContacts()
             "pong" -> {}
         }
     }
@@ -222,6 +227,29 @@ class BridgeService : Service() {
     private fun flushPending() {
         val ws = socket ?: return
         while (pending.isNotEmpty()) ws.send(pending.removeFirst())
+    }
+
+    // ---------------------------------------------------------------- phone book
+
+    /**
+     * Read the phone book off the main thread and hand it over. Called on connect and
+     * whenever the desktop asks, so a newly granted permission needs no reconnect.
+     */
+    private fun sendContacts() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            emit(JSONObject().put("t", "contacts").put("list", JSONArray())
+                .put("error", "READ_CONTACTS not granted"))
+            return
+        }
+        Thread {
+            val list = Contacts.load(this)
+            Log.i(TAG, "phone book: ${list.length()} contacts")
+            status = "connected to ${prefs.host}:${prefs.port} · ${list.length()} contacts"
+            updateNotification()
+            emit(JSONObject().put("t", "contacts").put("list", list))
+        }.start()
     }
 
     // ---------------------------------------------------------------- actions
@@ -251,10 +279,23 @@ class BridgeService : Service() {
             updateNotification()
             return
         }
-        // ACTION_CALL dials directly; ACTION_DIAL would only prefill the dialer.
-        val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(number)))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(intent)
+        val uri = Uri.fromParts("tel", number, null)
+        // ACTION_CALL from a service is aborted by the background-activity-launch rules
+        // ("Abort background activity starts"), so the call goes through Telecom instead:
+        // it is the system's job to raise the dialer, and it needs no activity of ours.
+        try {
+            getSystemService(TelecomManager::class.java)?.placeCall(uri, Bundle())
+            Log.i(TAG, "call placed -> $number")
+        } catch (e: Exception) {
+            Log.w(TAG, "placeCall failed (${e.message}), opening the dialer instead")
+            try {
+                startActivity(Intent(Intent.ACTION_DIAL, uri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e2: Exception) {
+                status = "cannot call: ${e2.message}"
+                updateNotification()
+            }
+        }
     }
 
     // ---------------------------------------------------------------- calls

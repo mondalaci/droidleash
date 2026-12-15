@@ -13,14 +13,18 @@ const { Bridge } = require("./lib/bridge");
 
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "smsbridge.sock");
 const MARK_READ_ACCEL = "Control+Alt+R";
+const DEFAULT_TOGGLE_ACCEL = "Control+Alt+S";
 const INBOX_WIDTH = 560;
 const LIST_MAX = 560;
+const STRIP_SEED = 8;
 
 let store = null;
 let muted = false;
 let bridge = null;
 let bridgeConnected = false;
 let filter = "unread";
+let phonebookError = null;
+let toggleAccel = DEFAULT_TOGGLE_ACCEL;
 let tray = null;
 let inbox = null;
 let iconWin = null;
@@ -29,7 +33,12 @@ const cards = [];
 // ---------------------------------------------------------------- state
 
 function snapshot() {
-  return { ...store.snapshot(filter, muted), bridge: bridgeConnected };
+  return {
+    ...store.snapshot(filter, muted),
+    bridge: bridgeConnected,
+    phonebookError,
+    shortcut: toggleAccel,
+  };
 }
 
 function pushState() {
@@ -60,6 +69,74 @@ async function refreshTray() {
 function afterChange() {
   refreshTray();
   pushState();
+}
+
+// ---------------------------------------------------------------- phone book
+
+// Contact photos arrive as base64 from the phone; they live beside the database
+// so the strip still has faces when the phone is away.
+function avatarFile(key) {
+  const hash = require("crypto").createHash("sha1").update(String(key)).digest("hex");
+  return path.join(app.getPath("userData"), "avatars", `${hash}.jpg`);
+}
+
+function saveAvatar(key, base64) {
+  try {
+    const file = avatarFile(key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.from(base64, "base64"));
+    return file;
+  } catch (e) {
+    console.error(`avatar for ${key} not saved: ${e.message}`);
+    return null;
+  }
+}
+
+function applyContacts(list, error = null) {
+  if (error) {
+    console.log(`phone book unavailable: ${error}`);
+    if (phonebookError !== error) { phonebookError = error; pushState(); }
+    return;
+  }
+  phonebookError = null;
+  const before = store.strip().length;
+  const mapped = list
+    .filter((c) => c && (c.name || c.number))
+    .map((c) => {
+      const key = String(c.key || c.number || c.name);
+      return {
+        key,
+        name: c.name || c.number || "Unknown",
+        number: c.number || "",
+        photo: c.photo ? saveAvatar(key, c.photo) : null,
+      };
+    });
+  const res = store.syncContacts(mapped);
+  for (const key of res.removed) {
+    try { fs.unlinkSync(avatarFile(key)); } catch {}
+  }
+  console.log(`phone book: ${res.count} contacts, ${res.removed.length} gone`);
+  // a strip emptied by the book itself (not by the user) may be filled again
+  if (before > 0 && store.strip().length === 0) store.setSetting("strip_seeded", "0");
+  seedStrip();
+  afterChange();
+}
+
+/** First sync fills the strip with whoever has been texting, so it is never bare. */
+function seedStrip() {
+  if (store.setting("strip_seeded") === "1" || store.strip().length) {
+    if (store.strip().length) store.setSetting("strip_seeded", "1");
+    return;
+  }
+  let n = 0;
+  for (const recent of store.contacts(STRIP_SEED)) {
+    const hit = store.findContact(recent.sender);
+    if (hit && store.pin(hit.key)) n++;
+  }
+  if (n) {
+    store.setSetting("strip_seeded", "1");
+    console.log(`strip seeded with ${n} contact(s)`);
+  }
 }
 
 // ---------------------------------------------------------------- delivery
@@ -218,11 +295,50 @@ function setMuted(value, why = "command") {
   afterChange();
 }
 
+// ---------------------------------------------------------------- shortcuts
+
+function registerShortcuts() {
+  globalShortcut.unregisterAll();
+  globalShortcut.register(MARK_READ_ACCEL, () => markAllRead(MARK_READ_ACCEL));
+  if (!toggleAccel) return true;
+  try {
+    const ok = globalShortcut.register(toggleAccel, () => toggleInbox());
+    if (!ok) console.log(`shortcut ${toggleAccel} is taken by something else`);
+    return ok;
+  } catch (e) {
+    console.log(`shortcut ${toggleAccel} is not a valid accelerator: ${e.message}`);
+    return false;
+  }
+}
+
+/** "" disables the shortcut; a combination another app owns is refused. */
+function setToggleAccel(value, why = "settings") {
+  const next = String(value || "").trim();
+  const previous = toggleAccel;
+  toggleAccel = next;
+  if (!registerShortcuts()) {
+    toggleAccel = previous;
+    registerShortcuts();
+    console.log(`shortcut ${next} refused (${why}), kept ${previous || "none"}`);
+    pushState();
+    return false;
+  }
+  if (store) store.setSetting("toggle_shortcut", toggleAccel);
+  console.log(`show/hide shortcut: ${toggleAccel || "none"} (${why})`);
+  pushState();
+  return true;
+}
+
 function requestCall(idOrNumber) {
   const numeric = Number(idOrNumber);
   const msg = Number.isFinite(numeric) && String(numeric) === String(idOrNumber)
     ? store.get(numeric) : null;
-  const target = msg ? msg.sender : String(idOrNumber);
+  let target = msg ? msg.sender : String(idOrNumber);
+  // a name is not dialable: look the number up in the phone book
+  if (!/^[+\d][\d\s().-]*$/.test(target)) {
+    const contact = store.findContact(target);
+    if (contact && contact.number) target = contact.number;
+  }
   if (!bridgeConnected) {
     console.log(`call-out to ${target} requested, but no phone is connected`);
     return { ok: false, error: "no phone connected", target };
@@ -308,9 +424,15 @@ function handleCommand(cmd) {
       return { ok: true, ...bridge.info() };
     case "call-out":
       return { ok: true, ...requestCall(cmd.id || cmd.number) };
+    case "contacts":
+      // desktop-side phone book injection, for testing without the phone
+      applyContacts(cmd.list || [], cmd.error || null);
+      return { ok: true, contacts: store.phonebook().length, strip: store.strip().length };
     case "eval":
       if (!inbox) return { ok: false, error: "no inbox" };
-      return inbox.webContents.executeJavaScript(cmd.js).then((v) => ({ ok: true, value: v }));
+      return inbox.webContents.executeJavaScript(cmd.js)
+        .then((v) => ({ ok: true, value: v }))
+        .catch((e) => ({ ok: false, error: e.message }));
     case "resize":
       if (inbox) inbox.setContentSize(cmd.width || 560, cmd.height || 240);
       return { ok: true, content: inbox ? inbox.getContentSize() : null };
@@ -318,7 +440,10 @@ function handleCommand(cmd) {
       return { ok: true, bounds: inbox ? inbox.getBounds() : null,
                content: inbox ? inbox.getContentSize() : null };
     case "status":
-      return { ok: true, unread: store.unreadCount, muted, messages: store.messages.length };
+      return { ok: true, unread: store.unreadCount, muted, messages: store.messages.length,
+               shortcut: toggleAccel };
+    case "shortcut":
+      return { ok: setToggleAccel(cmd.value, "socket"), shortcut: toggleAccel };
     default:
       return { ok: false, error: `unknown command ${cmd.cmd}` };
   }
@@ -348,6 +473,16 @@ ipcMain.on("action", (e, msg) => {
       break;
     }
     case "callOut": requestCall(msg.id); break;
+    case "callSender": requestCall(msg.sender); break;
+    case "shortcut": setToggleAccel(msg.value, "settings"); break;
+    case "pin": if (store.pin(msg.key)) afterChange(); break;
+    case "unpin": if (store.unpin(msg.key)) afterChange(); break;
+    case "stripOrder": store.reorderStrip(msg.keys || []); afterChange(); break;
+    case "book": e.sender.send("phonebook", store.phonebook()); break;
+    case "syncContacts":
+      if (bridgeConnected) bridge.requestContacts();
+      else console.log("phone book refresh skipped: no phone connected");
+      break;
     case "hide": if (inbox) inbox.hide(); break;
     case "minimize": if (inbox) inbox.minimize(); break;
     case "quit": app.isQuitting = true; app.quit(); break;
@@ -424,9 +559,11 @@ if (!app.requestSingleInstanceLock()) {
         if (ev.type === "sms") deliver({ sender: ev.sender, text: ev.text });
         else if (ev.type === "missed-call") deliver({ sender: ev.sender, text: "", kind: "missed-call" });
       },
+      onContacts: (list, error) => applyContacts(list, error),
       onClientsChanged: (n) => {
         bridgeConnected = n > 0;
         console.log(`bridge: ${n} phone(s) connected`);
+        if (n > 0) bridge.requestContacts();
         pushState();
       },
     });
@@ -438,7 +575,9 @@ if (!app.requestSingleInstanceLock()) {
     buildTray(nativeImage.createFromDataURL(await iconWin.webContents.executeJavaScript("drawIcon(0,false,48)")));
     await refreshTray();
     startSocket();
-    globalShortcut.register(MARK_READ_ACCEL, () => markAllRead(MARK_READ_ACCEL));
+    toggleAccel = store.setting("toggle_shortcut", DEFAULT_TOGGLE_ACCEL) || "";
+    registerShortcuts();
+    console.log(`show/hide shortcut: ${toggleAccel || "none"}`);
     console.log("ready");
   });
   app.on("window-all-closed", (e) => e.preventDefault());

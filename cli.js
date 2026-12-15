@@ -20,7 +20,7 @@ const [cmd, ...args] = process.argv.slice(2);
 
 (async () => {
   const usage = "usage: sms send <sender> <text> | call <sender> | open | toggle | " +
-                "mark-all-read | mute | unmute | status";
+                "mark-all-read | mute | unmute | status | shortcut [accelerator]";
   let out;
   try {
     switch (cmd) {
@@ -32,6 +32,7 @@ const [cmd, ...args] = process.argv.slice(2);
       case "mute": out = await call({ cmd: "set-mute", muted: true }); break;
       case "unmute": out = await call({ cmd: "set-mute", muted: false }); break;
       case "status": out = await call({ cmd: "status" }); break;
+      case "shortcut": out = await call({ cmd: "shortcut", value: args[0] || "" }); break;
       case "size": out = await call({ cmd: "size" }); break;
       case "clear": out = await call({ cmd: "clear" }); break;
       case "reply": out = await call({ cmd: "reply", id: args[0], text: args.slice(1).join(" ") }); break;

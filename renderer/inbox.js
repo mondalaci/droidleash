@@ -1,18 +1,33 @@
 const $ = (id) => document.getElementById(id);
 const LIST_MAX = 560;
 
-let state = { messages: [], unread: 0, muted: false, filter: "unread", bridge: false };
+let state = { messages: [], unread: 0, muted: false, filter: "unread", bridge: false, contacts: [], phonebookError: null, shortcut: "" };
+let book = [];          // the phone book as last received
+let view = "messages";  // messages | book
+let sheetOpen = false;
+let capturing = false;
+let drag = null;        // { key, source, el, x0, y0, active, ghost, person }
+let lastDragEnd = 0;
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+// search ignores case and accents, so "edes" finds "Édesanyám"
+const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const digitsOf = (s) => String(s || "").replace(/\D/g, "");
+
+const PHONE = `<svg viewBox="0 0 24 24"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.2 1l-2.3 2.2z"/></svg>`;
+
 function render() {
+  renderBrand();
   const pill = $("pill");
   pill.textContent = state.unread ? `${state.unread} unread` : "all read";
   pill.className = "pill" + (state.unread ? "" : " none");
 
-  $("tab-unread").className = "tab" + (state.filter === "unread" ? " on" : "");
-  $("tab-all").className = "tab" + (state.filter === "all" ? " on" : "");
+  const onMessages = view === "messages";
+  $("tab-unread").className = "tab" + (onMessages && state.filter === "unread" ? " on" : "");
+  $("tab-all").className = "tab" + (onMessages && state.filter === "all" ? " on" : "");
+  $("tab-book").className = "tab" + (onMessages ? "" : " on");
 
   $("mark").disabled = state.unread === 0;
 
@@ -20,74 +35,430 @@ function render() {
   mute.className = "ghost" + (state.muted ? " on" : "");
   mute.textContent = state.muted ? "Muted" : "Mute";
 
-  const list = $("list");
-  if (!state.messages.length) {
-    list.innerHTML = `<div class="empty">${state.filter === "all" ? "No messages" : "Nothing unread"}</div>`;
-  } else {
-    list.innerHTML = state.messages.map((m) => {
-      const call = m.kind === "missed-call";
-      const avatar = m.avatar ? `<img class="avatar" src="file://${m.avatar}">` : "";
-      const code = m.code ? `<button class="code" data-copy="${m.id}">${esc(m.code)}</button>` : "";
-      const callBtn = `<button class="call" data-call="${m.id}" title="Call ${esc(m.sender)}"
-        ${state.bridge ? "" : "disabled"}>
-        <svg viewBox="0 0 24 24"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.2 1l-2.3 2.2z"/></svg>
-      </button>`;
-      return `<div class="row${m.unread ? " unread" : ""}" data-id="${m.id}">
-        <div class="time">${m.time}</div>
-        ${avatar}
-        <div class="who">
-          <div class="sender">${esc(m.sender)}</div>
-          <div class="text${call ? " missed" : ""}">${call ? "Missed call" : esc(m.text)}</div>
-        </div>
-        ${code}
-        ${callBtn}
-      </div>`;
-    }).join("");
+  $("list").hidden = !onMessages;
+  $("book").hidden = onMessages;
+  $("qc-add").classList.toggle("on", !onMessages);
+  $("accel").textContent = state.shortcut || "none";
 
-    list.querySelectorAll(".row").forEach((el) => {
-      el.onclick = () => window.sms.act({ action: "markRead", id: Number(el.dataset.id) });
-    });
-    list.querySelectorAll(".call").forEach((el) => {
-      el.onclick = (ev) => {
-        ev.stopPropagation();
-        window.sms.act({ action: "callOut", id: Number(el.dataset.call) });
-      };
-    });
-    list.querySelectorAll(".code").forEach((el) => {
-      el.onclick = (ev) => {
-        ev.stopPropagation();
-        const id = Number(el.dataset.copy);
-        window.sms.act({ action: "copy", id });
-        el.classList.add("ok");
-        el.textContent = "copied";
-      };
-    });
-  }
+  if (onMessages) renderMessages();
+  else renderBook();
+
+  renderStrip();
   requestAnimationFrame(fit);
 }
 
-// size the window to its content, capped
-function fit() {
-  const tb = document.querySelector(".titlebar").offsetHeight;
-  const list = $("list");
-  const rows = [...list.children].reduce((sum, el) => sum + el.offsetHeight, 0) || 110;
-  window.sms.act({ action: "height", value: tb + Math.min(rows, LIST_MAX) + 1 });
-  window.sms.act({ action: "width", value: 560 });
+// ---------------------------------------------------------------- titlebar icon
+
+let iconKey = "";
+
+/** The systray icon, drawn with the window's ink instead of the panel's. */
+function renderBrand() {
+  const key = `${state.unread}|${state.muted}`;
+  if (key === iconKey) return;
+  iconKey = key;
+  $("brand-icon").src = drawIcon(state.unread, state.muted, 48, "#a8aeb6", "#ffffff");
 }
 
-$("tab-unread").onclick = () => window.sms.act({ action: "filter", value: "unread" });
-$("tab-all").onclick = () => window.sms.act({ action: "filter", value: "all" });
+function renderMessages() {
+  const list = $("list");
+  if (!state.messages.length) {
+    list.innerHTML = `<div class="empty">${state.filter === "all" ? "No messages" : "Nothing unread"}</div>`;
+    return;
+  }
+  list.innerHTML = state.messages.map((m) => {
+    const call = m.kind === "missed-call";
+    const avatar = m.avatar ? `<img class="avatar" src="file://${m.avatar}">` : "";
+    const code = m.code ? `<button class="code" data-copy="${m.id}">${esc(m.code)}</button>` : "";
+    const callBtn = `<button class="call" data-call="${m.id}" title="Call ${esc(m.sender)}"
+      ${state.bridge ? "" : "disabled"}>
+      ${PHONE}
+    </button>`;
+    return `<div class="row${m.unread ? " unread" : ""}" data-id="${m.id}">
+      <div class="time">${m.time}</div>
+      ${avatar}
+      <div class="who">
+        <div class="sender">${esc(m.sender)}</div>
+        <div class="text${call ? " missed" : ""}">${call ? "Missed call" : esc(m.text)}</div>
+      </div>
+      ${code}
+      ${callBtn}
+    </div>`;
+  }).join("");
+
+  list.querySelectorAll(".row").forEach((el) => {
+    el.onclick = () => window.sms.act({ action: "markRead", id: Number(el.dataset.id) });
+  });
+  list.querySelectorAll(".call").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      window.sms.act({ action: "callOut", id: Number(el.dataset.call) });
+    };
+  });
+  list.querySelectorAll(".code").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const id = Number(el.dataset.copy);
+      window.sms.act({ action: "copy", id });
+      el.classList.add("ok");
+      el.textContent = "copied";
+    };
+  });
+}
+
+// ---------------------------------------------------------------- avatars
+
+const initials = (name) => {
+  const raw = String(name || "").trim();
+  if (!raw) return "?";
+  // a bare number is better identified by its tail than by its first digits
+  if (/^[+\d][\d\s().-]*$/.test(raw)) return raw.replace(/\D/g, "").slice(-2) || "#";
+  return raw.split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "?";
+};
+
+const hue = (name) => {
+  let h = 0;
+  for (const ch of String(name || "")) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return h;
+};
+
+const face = (p) => p.avatar
+  ? `<img src="file://${esc(p.avatar)}" alt="">`
+  : `<span class="mono" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>`;
+
+// ---------------------------------------------------------------- quick call strip
+
+function personEl(p) {
+  const el = document.createElement("button");
+  el.className = "qc" + (state.bridge ? "" : " off");
+  el.dataset.key = p.key;
+  el.title = state.bridge ? `Call ${p.name}` : `${p.name} — no phone connected`;
+  el.innerHTML = `<span class="qc-face">${face(p)}<span class="qc-badge">${PHONE}</span></span>` +
+    `<span class="qc-name">${esc(p.name)}</span>`;
+  return el;
+}
+
+function renderStrip() {
+  if (drag && drag.active) return;          // a live drag owns the strip's DOM
+  const row = $("qc-row");
+  row.innerHTML = "";
+  const people = state.contacts || [];
+  if (!people.length) {
+    const hint = document.createElement("div");
+    hint.className = "qc-hint";
+    hint.textContent = book.length
+      ? "Drag people here from the phone book"
+      : "Open the phone book to add people";
+    row.appendChild(hint);
+  }
+  for (const p of people) row.appendChild(personEl(p));
+}
+
+function personByKey(key) {
+  return (state.contacts || []).find((c) => c.key === key)
+    || book.find((c) => c.key === key)
+    || { key, name: key, avatar: null };
+}
+
+// ---------------------------------------------------------------- phone book view
+
+function showView(next) {
+  view = next;
+  if (view === "book") {
+    window.sms.act({ action: "book" });
+    render();
+    $("book-search").focus();
+    $("book-search").select();
+  } else {
+    $("book-search").blur();
+    render();
+  }
+}
+
+function renderBook() {
+  if (drag && drag.active) return;
+  const search = $("book-search");
+  search.placeholder = book.length ? `Search ${book.length} contacts` : "Search phone book";
+
+  const list = $("book-list");
+  if (!book.length) {
+    list.innerHTML = state.phonebookError
+      ? `<div class="book-empty">The phone has not granted contacts access
+          (<code>${esc(state.phonebookError)}</code>).<br>
+          Open <b>smsbridge</b> on the phone, tap <b>Grant permissions</b> and allow
+          <b>Contacts</b>, then press Sync.</div>`
+      : `<div class="book-empty">No phone book yet. Press Sync, or the phone will send one the
+          next time it connects.</div>`;
+    return;
+  }
+
+  const q = search.value.trim();
+  const nq = norm(q);
+  const nd = digitsOf(q);
+  const pinned = new Set((state.contacts || []).map((c) => c.key));
+  const rows = book.filter((c) => !q
+    || norm(c.name).includes(nq)
+    || (nd.length > 1 && digitsOf(c.number).includes(nd)));
+
+  list.innerHTML = rows.length ? rows.map((c) => `
+    <div class="book-row${pinned.has(c.key) ? " pinned" : ""}" data-key="${esc(c.key)}">
+      <span class="book-face">${face(c)}</span>
+      <span class="book-who">
+        <span class="book-name">${esc(c.name)}</span>
+        <span class="book-num">${esc(c.number)}</span>
+      </span>
+      <span class="book-mark">${pinned.has(c.key) ? "&#10003;" : "+"}</span>
+    </div>`).join("") : `<div class="book-empty">Nothing matches “${esc(q)}”.</div>`;
+}
+
+function togglePin(key) {
+  const pinned = (state.contacts || []).some((c) => c.key === key);
+  window.sms.act({ action: pinned ? "unpin" : "pin", key });
+}
+
+// ---------------------------------------------------------------- settings
+
+const KEY_NAMES = {
+  " ": "Space", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+  Escape: "Escape", Enter: "Return", Tab: "Tab", Backspace: "Backspace", Delete: "Delete",
+  Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert",
+};
+
+/** Turn a key event into an Electron accelerator, or null when it is not usable. */
+function accelFrom(e) {
+  const parts = [];
+  if (e.ctrlKey) parts.push("Control");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Super");
+  if (!parts.length) return null;          // a bare key would swallow typing system-wide
+  let key = e.key;
+  if (key.length === 1) key = key.toUpperCase();
+  else key = KEY_NAMES[key] || key;
+  if (!key || key === "Unidentified") return null;
+  parts.push(key);
+  return parts.join("+");
+}
+
+const NOTE_IDLE = "Click the shortcut, then press the combination. Escape cancels, Backspace clears it.";
+
+function armCapture() {
+  capturing = true;
+  const el = $("accel");
+  el.textContent = "Press a shortcut…";
+  el.classList.add("waiting");
+  $("accel-note").textContent = "Escape cancels, Backspace clears the shortcut.";
+}
+
+function disarmCapture(text) {
+  capturing = false;
+  const el = $("accel");
+  el.classList.remove("waiting");
+  el.textContent = text != null ? text : (state.shortcut || "none");
+  $("accel-note").textContent = NOTE_IDLE;
+}
+
+function toggleSheet(open) {
+  sheetOpen = open == null ? !sheetOpen : open;
+  $("sheet").hidden = !sheetOpen;
+  $("gear").classList.toggle("on", sheetOpen);
+  if (!sheetOpen) disarmCapture();
+}
+
+// ---------------------------------------------------------------- dragging
+
+const overStrip = (x, y) => {
+  const r = $("quickcall").getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top - 10 && y <= r.bottom + 10;
+};
+
+function beginDrag(ev, key, source, el) {
+  if (ev.button !== 0) return;
+  drag = {
+    key, source, el, person: personByKey(key),
+    x0: ev.clientX, y0: ev.clientY, active: false, ghost: null,
+  };
+  window.addEventListener("pointermove", moveDrag);
+  window.addEventListener("pointerup", endDrag, { once: true });
+  window.addEventListener("pointercancel", endDrag, { once: true });
+}
+
+function moveDrag(ev) {
+  if (!drag) return;
+  if (!drag.active) {
+    if (Math.hypot(ev.clientX - drag.x0, ev.clientY - drag.y0) < 5) return;
+    startGhost(ev);
+  }
+  ev.preventDefault();
+  drag.ghost.style.left = `${ev.clientX - drag.dx}px`;
+  drag.ghost.style.top = `${ev.clientY - drag.dy}px`;
+  placeSlot(ev.clientX, ev.clientY);
+}
+
+function startGhost(ev) {
+  drag.active = true;
+  const r = drag.el.getBoundingClientRect();
+  drag.dx = ev.clientX - r.left;
+  drag.dy = ev.clientY - r.top;
+  const ghost = document.createElement("div");
+  ghost.className = "qc ghost";
+  ghost.innerHTML = `<span class="qc-face">${face(drag.person)}</span>` +
+    `<span class="qc-name">${esc(drag.person.name)}</span>`;
+  ghost.style.left = `${r.left}px`;
+  ghost.style.top = `${r.top}px`;
+  document.body.appendChild(ghost);
+  drag.ghost = ghost;
+  drag.el.classList.add("dragging");
+}
+
+/** Show where the avatar would land, or nowhere when the pointer leaves the strip. */
+function placeSlot(x, y) {
+  const row = $("qc-row");
+  const slot = row.querySelector(".qc-slot") || document.createElement("span");
+  slot.className = "qc-slot";
+  if (!overStrip(x, y)) { slot.remove(); return; }
+
+  const others = [...row.querySelectorAll(".qc")].filter((el) => el !== drag.el);
+  let before = null;
+  for (const el of others) {
+    const r = el.getBoundingClientRect();
+    if (x < r.left + r.width / 2) { before = el; break; }
+  }
+  if (before) row.insertBefore(slot, before); else row.appendChild(slot);
+  const hint = row.querySelector(".qc-hint");
+  if (hint) hint.remove();
+}
+
+function endDrag(ev) {
+  window.removeEventListener("pointermove", moveDrag);
+  const d = drag;
+  drag = null;
+  if (!d) return;
+
+  if (!d.active) {                       // a tap, not a drag — let the click through
+    d.el.classList.remove("dragging");
+    return;
+  }
+  lastDragEnd = Date.now();
+  if (d.ghost) d.ghost.remove();
+  d.el.classList.remove("dragging");
+
+  const row = $("qc-row");
+  const slot = row.querySelector(".qc-slot");
+  const inside = overStrip(ev.clientX, ev.clientY);
+
+  if (inside) {
+    // rebuild the order around the drop marker and commit it
+    if (d.source === "strip") {
+      d.el.remove();
+      if (slot) row.insertBefore(d.el, slot); else row.appendChild(d.el);
+    } else {
+      const el = personEl(d.person);
+      if (slot) row.insertBefore(el, slot); else row.appendChild(el);
+    }
+    if (slot) slot.remove();
+    const keys = [...row.querySelectorAll(".qc")].map((el) => el.dataset.key);
+    window.sms.act({ action: "stripOrder", keys });
+  } else if (d.source === "strip") {
+    window.sms.act({ action: "unpin", key: d.key });
+  } else {
+    renderStrip();                       // nothing moved; put the strip back
+  }
+}
+
+// ---------------------------------------------------------------- wiring
+
+$("qc-row").addEventListener("pointerdown", (ev) => {
+  const el = ev.target.closest(".qc");
+  if (!el) return;
+  beginDrag(ev, el.dataset.key, "strip", el);
+});
+
+$("qc-row").addEventListener("click", (ev) => {
+  const el = ev.target.closest(".qc");
+  if (!el || Date.now() - lastDragEnd < 250) return;
+  window.sms.act({ action: "callSender", sender: el.dataset.key });
+});
+
+$("book-list").addEventListener("pointerdown", (ev) => {
+  const el = ev.target.closest(".book-row");
+  if (!el) return;
+  beginDrag(ev, el.dataset.key, "book", el);
+});
+
+$("book-list").addEventListener("click", (ev) => {
+  const el = ev.target.closest(".book-row");
+  if (!el || Date.now() - lastDragEnd < 250) return;
+  togglePin(el.dataset.key);
+});
+
+$("qc-add").onclick = () => showView(view === "book" ? "messages" : "book");
+$("book-sync").onclick = () => window.sms.act({ action: "syncContacts" });
+$("book-search").oninput = () => renderBook();
+
+$("tab-unread").onclick = () => { window.sms.act({ action: "filter", value: "unread" }); showView("messages"); };
+$("tab-all").onclick = () => { window.sms.act({ action: "filter", value: "all" }); showView("messages"); };
+$("tab-book").onclick = () => showView("book");
+
 $("mark").onclick = () => window.sms.act({ action: "markAllRead" });
 $("mute").onclick = () => window.sms.act({ action: "mute", muted: !state.muted });
 $("wmin").onclick = () => window.sms.act({ action: "minimize" });
 $("wclose").onclick = () => window.sms.act({ action: "hide" });
 
-document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.key.toLowerCase() === "a") { window.sms.act({ action: "markAllRead" }); e.preventDefault(); }
-  else if (e.ctrlKey && e.key.toLowerCase() === "m") { window.sms.act({ action: "mute", muted: !state.muted }); e.preventDefault(); }
-  else if (e.key === "Escape") { window.sms.act({ action: "hide" }); }
+$("gear").onclick = (ev) => { ev.stopPropagation(); toggleSheet(); };
+$("accel").onclick = () => armCapture();
+document.addEventListener("click", (ev) => {
+  if (!sheetOpen) return;
+  if ($("sheet").contains(ev.target) || $("gear").contains(ev.target)) return;
+  toggleSheet(false);
 });
 
-window.sms.onState((s) => { state = s; render(); });
+document.addEventListener("keydown", (e) => {
+  if (capturing) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") { disarmCapture(); return; }
+    if (e.key === "Backspace" || e.key === "Delete") {
+      window.sms.act({ action: "shortcut", value: "" });
+      disarmCapture("none");
+      return;
+    }
+    const accel = accelFrom(e);
+    if (!accel) return;                  // modifiers alone: keep waiting
+    window.sms.act({ action: "shortcut", value: accel });
+    disarmCapture(accel);
+    return;
+  }
+
+  if (e.key === "Escape") {
+    if (sheetOpen) { toggleSheet(false); return; }
+    if (view === "book") { showView("messages"); return; }
+    window.sms.act({ action: "hide" });
+    return;
+  }
+  // typing in the book view goes to the search, wherever the focus sits
+  if (view === "book" && document.activeElement !== $("book-search")
+      && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    $("book-search").focus();
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === "a") { window.sms.act({ action: "markAllRead" }); e.preventDefault(); }
+  else if (e.ctrlKey && e.key.toLowerCase() === "m") { window.sms.act({ action: "mute", muted: !state.muted }); e.preventDefault(); }
+});
+
+// size the window to its content, capped
+function fit() {
+  const tb = document.querySelector(".titlebar").offsetHeight;
+  const strip = $("quickcall");
+  const stripH = strip.hidden ? 0 : strip.offsetHeight;
+  const list = $("list");
+  const rows = list.querySelector(".empty") ? 110
+    : [...list.children].reduce((sum, el) => sum + el.offsetHeight, 0) || 110;
+  const want = tb + stripH + Math.min(rows, LIST_MAX) + 1;
+  // the phone book needs room to be worth opening
+  window.sms.act({ action: "height", value: view === "book" ? Math.max(want, 620) : want });
+  window.sms.act({ action: "width", value: 560 });
+}
+
+window.sms.onState((s) => { state = s; if (!capturing) disarmCapture(); render(); });
+window.sms.onPhonebook((list) => { book = list || []; if (view === "book") renderBook(); renderStrip(); });
 window.sms.ready();
 render();

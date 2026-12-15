@@ -16,8 +16,19 @@ deliberate: the desktop app is finished and testable before the bridge exists.
   second, with the button filling as a progress bar. A burst of typing cannot send anything.
 - **Token extraction** that refuses the near-misses: forint amounts, phone numbers, postal
   codes, and bank names like "OTP".
-- **An inbox window** — unread by default, toggle to all, `Ctrl+Shift+A` or the global
+- **An inbox window** — unread by default, toggle to all, `Ctrl+A` or the global
   `Ctrl+Alt+R` to mark everything read, per-row copy and call.
+- **A phone book** of its own, the third tab next to Unread and All: every contact from the
+  phone, searchable as you type and ignoring accents (`meszaros` finds `Mészáros`, a few digits
+  find the number). Each row pins or unpins a person with a click, and rows can be dragged up
+  into the quick-call strip.
+- **A quick-call strip** under the titlebar: contacts are dragged in from the phone book, dragged
+  to reorder, and dragged out to remove. Avatars are the real contact photos, cached beside the
+  database so they survive the phone going away.
+- **Message rows borrow those photos too**, matched by contact name or by the last nine digits
+  of the number.
+- **A rebindable show/hide shortcut** — the gear in the titlebar, click the keycap, press the
+  combination. It is registered globally and remembered across restarts; Backspace clears it.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,
   slashed variant while muted.
 - **Missed calls** appear in the inbox and count toward the badge, but never pop a card.
@@ -40,12 +51,13 @@ node cli.js send "Anna" "A kódod: 483920"
 node cli.js call "Édesanyám"
 node cli.js open | toggle | mark-all-read | mute | unmute | status
 node cli.js call-out "Anna"        # needs the phone bridge; reports "no phone connected"
+node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
 ```
 
 ## Tests
 
 ```sh
-npm test        # 13 tests: token extraction, SQLite persistence, settings
+npm test        # 16 tests: token extraction, SQLite persistence, settings, phone book
 ```
 
 ## How it fits together
@@ -63,6 +75,17 @@ one JSON object per line, and are answered on the same connection:
 {"cmd":"call","sender":"Édesanyám"}
 {"cmd":"call-out","number":"+36301234567"}
 ```
+
+The phone book comes the other way, one frame per sync, photos as base64 JPEG thumbnails
+(the desktop cannot read the phone's storage):
+
+```json
+{"t":"contacts","list":[{"key":"36301112233","name":"Anna","number":"+36 30 111 2233","photo":"/9j/4AAQ…"}]}
+```
+
+`{"t":"sync-contacts"}` asks for a fresh one — sent on every connect, and by the *Sync* button
+in the phone-book view. `{"cmd":"contacts","list":[…]}` feeds the same list into the desktop
+over the socket, so the strip and the panel are testable without a phone.
 
 ## The Android app
 
@@ -89,10 +112,15 @@ What it needs and why:
 | `READ_SMS`, `SEND_SMS` | history and replies |
 | `READ_PHONE_STATE`, `READ_CALL_LOG` | missed calls (the state listener no longer reports numbers) |
 | `CALL_PHONE` | placing a call when the desktop asks |
+| `READ_CONTACTS` | the phone book behind the quick-call strip, photos included |
 | `ACCESS_LOCAL_NETWORK` | Android 16+; open at target 36, gated from 37 |
 
-Two things worth knowing, both learned the hard way:
+Three things worth knowing, all learned the hard way:
 
+- **`ACTION_CALL` from a service is silently dropped.** `startActivity` on a `tel:` intent out of
+  the foreground service is refused by the background-activity-launch rules — the call never
+  happens, and nothing surfaces to the desktop. `TelecomManager.placeCall` is the way in: Telecom
+  raises the in-call UI itself, and the service needs no activity of its own.
 - **`ACCESS_LOCAL_NETWORK` is a runtime permission from Android 16.** Declaring it is not enough:
   without the grant, LAN sockets time out while loopback and the internet keep working — and a
   system app that holds the grant reaches the same host, which makes it look like anything but a
