@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="inbox.css">
+</head>
+<body>
+  <div class="titlebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.2 1l-2.3 2.2z"/>
+      </svg>
+      <span>SMS</span>
+    </div>
+    <div class="pill" id="pill">0 unread</div>
+    <div class="tabs">
+      <button class="tab on" id="tab-unread">Unread</button>
+      <button class="tab" id="tab-all">All</button>
+    </div>
+    <div class="spacer"></div>
+    <button class="ghost" id="mark">Mark all as read</button>
+    <button class="ghost" id="mute">Mute</button>
+    <div class="winctl">
+      <button id="wmin" title="Minimize">&#8211;</button>
+      <button id="wclose" title="Close">&#215;</button>
+    </div>
+  </div>
+
+  <div class="list" id="list"></div>
+
+  <script src="inbox.js"></script>
+</body>
+</html>

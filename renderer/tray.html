@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><style>html,body{margin:0;background:transparent}</style></head>
+<body>
+<canvas id="c" width="48" height="48"></canvas>
+<script>
+  function roundRect(g, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  // a phone with an SMS on its screen: reads as both at 24 px
+  function drawIcon(count, muted, size) {
+    const c = document.getElementById("c");
+    c.width = size; c.height = size;
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, size, size);
+    g.lineJoin = "round";
+    g.lineCap = "round";
+
+    const bw = size * 0.50, bh = size * 0.80, bx = (size - bw) / 2, by = size * 0.10;
+    g.strokeStyle = muted ? "#7b7d86" : "#ccd2dc";
+    g.lineWidth = size * 0.075;
+    roundRect(g, bx, by, bw, bh, size * 0.10);
+    g.stroke();
+
+    g.fillStyle = muted ? "#7b7d86" : "#ccd2dc";
+    for (const dx of [0.30, 0.5, 0.70]) {
+      g.beginPath();
+      g.arc(bx + bw * dx, by + bh * 0.38, size * 0.042, 0, Math.PI * 2);
+      g.fill();
+    }
+    roundRect(g, bx + bw * 0.26, by + bh * 0.80, bw * 0.48, size * 0.045, size * 0.02);
+    g.fill();
+
+    if (muted) {
+      g.strokeStyle = "#d9483f";
+      g.lineWidth = size * 0.085;
+      g.beginPath();
+      g.moveTo(size * 0.16, size * 0.20);
+      g.lineTo(size * 0.84, size * 0.80);
+      g.stroke();
+    }
+
+    if (count > 0) {
+      const bxx = size * 0.71, byy = size * 0.70, br = size * 0.26;
+      g.beginPath();
+      g.arc(bxx, byy, br, 0, Math.PI * 2);
+      g.fillStyle = "#e5484d";
+      g.fill();
+      g.lineWidth = Math.max(1, size * 0.035);
+      g.strokeStyle = "#2f2f33";
+      g.stroke();
+
+      const label = count > 99 ? "99" : String(count);
+      g.fillStyle = "#ffffff";
+      g.font = `700 ${Math.round(br * (label.length > 1 ? 1.02 : 1.2))}px Ubuntu, sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText(label, bxx, byy + size * 0.01);
+    }
+
+    return c.toDataURL("image/png");
+  }
+</script>
+</body>
+</html>

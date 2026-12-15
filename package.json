@@ -1,0 +1,15 @@
+{
+  "name": "smsbridge",
+  "version": "0.1.0",
+  "description": "Desktop SMS notifier: cards, inbox, tray badge",
+  "main": "main.js",
+  "scripts": {
+    "start": "./run.sh",
+    "test": "node --test test/*.test.js"
+  },
+  "author": "Laci",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}
