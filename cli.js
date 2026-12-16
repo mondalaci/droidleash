@@ -19,13 +19,14 @@ function call(cmd) {
 const [cmd, ...args] = process.argv.slice(2);
 
 (async () => {
-  const usage = "usage: sms send <sender> <text> | call <sender> | open | toggle | " +
-                "mark-all-read | mute | unmute | status | shortcut [accelerator]";
+  const usage = "usage: sms send <sender> <text> | call <sender> | missed-read <call_id…> | " +
+                "open | toggle | mark-all-read | mute | unmute | status | shortcut [accelerator]";
   let out;
   try {
     switch (cmd) {
       case "send": out = await call({ cmd: "send", sender: args[0], text: args.slice(1).join(" ") }); break;
       case "call": out = await call({ cmd: "call", sender: args[0] }); break;
+      case "missed-read": out = await call({ cmd: "missed-read", call_ids: args.map(Number) }); break;
       case "open": out = await call({ cmd: "open" }); break;
       case "toggle": out = await call({ cmd: "toggle" }); break;
       case "mark-all-read": out = await call({ cmd: "mark-all-read" }); break;

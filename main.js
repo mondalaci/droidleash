@@ -17,6 +17,8 @@ const DEFAULT_TOGGLE_ACCEL = "Control+Alt+S";
 const INBOX_WIDTH = 560;
 const LIST_MAX = 560;
 const STRIP_SEED = 8;
+// how often the desktop asks the phone what its call log still shows as missed
+const MISSED_SYNC_MS = 3 * 60 * 1000;
 
 let store = null;
 let muted = false;
@@ -452,6 +454,12 @@ function handleCommand(cmd) {
       // desktop-side phone book injection, for testing without the phone
       applyContacts(cmd.list || [], cmd.error || null);
       return { ok: true, contacts: store.phonebook().length, strip: store.strip().length };
+    case "missed-read": {
+      // desktop-side call-log acknowledgement injection, for testing without the phone
+      const n = store.markCallsRead(Array.isArray(cmd.call_ids) ? cmd.call_ids : []);
+      if (n) afterChange();
+      return { ok: true, cleared: n, unread: store.unreadCount };
+    }
     case "eval":
       if (!inbox) return { ok: false, error: "no inbox" };
       return inbox.webContents.executeJavaScript(cmd.js)
@@ -585,6 +593,13 @@ if (!app.requestSingleInstanceLock()) {
         if (ev.type === "sms") deliver({ sender: ev.sender, text: ev.text, ts: ev.ts });
         else if (ev.type === "missed-call") {
           deliver({ sender: ev.sender, text: "", kind: "missed-call", ts: ev.ts, callId: ev.callId });
+        } else if (ev.type === "missed-read") {
+          // the phone's call log no longer calls these missed: they have been seen there
+          const n = store.markCallsRead(ev.callIds);
+          if (n) {
+            console.log(`phone acknowledged ${n} missed call(s): no longer unread`);
+            afterChange();
+          }
         }
       },
       onContacts: (list, error) => applyContacts(list, error),
@@ -615,6 +630,9 @@ if (!app.requestSingleInstanceLock()) {
       if (bridgeConnected) bridge.requestMissedCalls();
       console.log("resumed: phone asked for missed calls");
     });
+    // a missed call is cleared in the phone's own call log once it has been seen there;
+    // polling keeps the app in step without waiting for a reconnect
+    setInterval(() => { if (bridgeConnected) bridge.requestMissedCalls(); }, MISSED_SYNC_MS);
     console.log("ready");
   });
   app.on("window-all-closed", (e) => e.preventDefault());

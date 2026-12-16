@@ -32,8 +32,9 @@ deliberate: the desktop app is finished and testable before the bridge exists.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,
   slashed variant while muted.
 - **Missed calls** appear in the inbox and count toward the badge, but never pop a card. The
-  phone syncs them from its call log on connect and after the desktop resumes, so calls that
-  arrive while the PC is asleep still show up.
+  phone syncs them from its call log on connect, after the desktop resumes and every few
+  minutes, so calls that arrive while the PC is asleep still show up — and one stops counting
+  as soon as the phone's own call log has seen it.
 - **SQLite persistence** via Node's built-in `node:sqlite` — no native module to rebuild.
 
 ## Running it
@@ -51,6 +52,7 @@ Drive it from a terminal:
 ```sh
 node cli.js send "Anna" "A kódod: 483920"
 node cli.js call "Édesanyám"
+node cli.js missed-read 384 383    # the phone acknowledged these call-log entries
 node cli.js open | toggle | mark-all-read | mute | unmute | status
 node cli.js call-out "Anna"        # needs the phone bridge; reports "no phone connected"
 node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
@@ -59,7 +61,7 @@ node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
 ## Tests
 
 ```sh
-npm test        # 18 tests: token extraction, SQLite persistence, phone book, missed-call sync
+npm test        # 19 tests: token extraction, SQLite persistence, phone book, missed-call sync
 ```
 
 ## How it fits together
@@ -97,8 +99,23 @@ each one:
 {"t":"missed-ack","call_id":384}
 ```
 
-`{"t":"sync-missed"}` asks the phone to re-check its call log — sent on every connect and
-when the desktop resumes from sleep.
+`{"t":"sync-missed"}` asks the phone to re-check its call log — sent on every connect, when
+the desktop resumes from sleep, and every three minutes, so a call seen on the phone stops
+counting here without waiting for a reconnect.
+
+A call seen on the phone is not missed any more, and the phone's call log says so: the dialer
+clears its `new` flag. Every sync follows the `missed-call` frames with the ids it has cleared,
+and the desktop drops their unread flag — the app mirrors the phone instead of remembering
+calls the phone has forgotten. Ids the desktop never stored are ignored, and a call deleted
+from the phone's log is left alone: mirroring that would need the whole log every time, and it
+is not what the unread count is for.
+
+```json
+{"t":"missed-read","call_ids":[383,381,378]}
+```
+
+`{"cmd":"missed-read","call_ids":[…]}` does the same on the desktop over the socket
+(`node cli.js missed-read 383 381`), so the clearing is testable without a phone.
 
 ## The Android app
 

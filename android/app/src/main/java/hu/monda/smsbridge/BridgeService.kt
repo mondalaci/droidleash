@@ -364,14 +364,23 @@ class BridgeService : Service() {
     }
 
     /**
-     * Send every missed call from the phone's call log the desktop has not acknowledged.
-     * The first run after installing this version recovers recent calls (last 48h) that the
-     * old live-only listener may have lost while the desktop was asleep.
+     * Keep the desktop's missed calls in step with the phone's call log: anything the desktop
+     * has not acknowledged yet goes over first, then whatever the phone has since acknowledged.
      */
     private fun syncMissedCalls() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG)
             != PackageManager.PERMISSION_GRANTED
         ) return
+        sendUnseenMissedCalls()
+        sendSeenMissedCalls()
+    }
+
+    /**
+     * Send every missed call from the phone's call log the desktop has not acknowledged.
+     * The first run after installing this version recovers recent calls (last 48h) that the
+     * old live-only listener may have lost while the desktop was asleep.
+     */
+    private fun sendUnseenMissedCalls() {
         val first = prefs.missedCursor < 0
         val now = System.currentTimeMillis()
         val selection: String
@@ -442,6 +451,31 @@ class BridgeService : Service() {
                 .put("ts", date)
                 .put("call_id", id))
         }
+    }
+
+    /**
+     * Tell the desktop which missed calls the phone has already acknowledged. CallLog's NEW
+     * flag is the phone's own unread mark for a missed call — the dialer clears it once the
+     * call has been seen, and from then on the phone does not show it as missed either. The
+     * app counts the call until that happens, so the desktop needs the list to stop counting
+     * calls the phone has forgotten; ids it has never stored are simply ignored.
+     */
+    private fun sendSeenMissedCalls() {
+        val ids = JSONArray()
+        try {
+            contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(CallLog.Calls._ID),
+                "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls.NEW} = 0",
+                arrayOf(CallLog.Calls.MISSED_TYPE.toString()),
+                "${CallLog.Calls._ID} ASC"
+            )?.use { c -> while (c.moveToNext()) ids.put(c.getLong(0)) }
+        } catch (e: Exception) {
+            Log.w(TAG, "call log read failed: ${e.message}")
+            return
+        }
+        if (ids.length() == 0) return
+        emit(JSONObject().put("t", "missed-read").put("call_ids", ids))
     }
 
     // ---------------------------------------------------------------- notification

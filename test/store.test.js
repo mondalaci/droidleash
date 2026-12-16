@@ -121,6 +121,24 @@ test("missed calls keep the phone's timestamp and dedupe by call log id", () => 
   reopened.db.close();
 });
 
+test("a call the phone has acknowledged stops counting as unread", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.add({ sender: "+36301234567", text: "", kind: "missed-call", ts: 1000, callId: 41 });
+  store.add({ sender: "+36307654321", text: "", kind: "missed-call", ts: 2000, callId: 42 });
+  store.add({ sender: "Anna", text: "Szia" });
+  assert.strictEqual(store.unreadCount, 3);
+
+  // 41 was looked at on the phone; 99 is a call this desktop never stored
+  assert.strictEqual(store.markCallsRead([41, 99]), 1);
+  assert.strictEqual(store.unreadCount, 2);
+  assert.strictEqual(store.messages.find((m) => m.callId === 41).unread, false);
+  assert.strictEqual(store.markCallsRead([41]), 0);            // already read
+  assert.strictEqual(store.markCallsRead(["nonsense", null]), 0);
+  assert.strictEqual(store.unreadCount, 2);
+  db.close();
+});
+
 test("an old database without call_id is migrated in place", () => {
   const { file, db } = tempDb();
   db.exec("DROP TABLE messages");
