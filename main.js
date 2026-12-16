@@ -26,6 +26,8 @@ let bridge = null;
 let bridgeConnected = false;
 let filter = "unread";
 let phonebookError = null;
+let phonebookAt = 0;      // when the last phone book arrived, so the UI can show the sync
+let phonebookCount = 0;
 let toggleAccel = DEFAULT_TOGGLE_ACCEL;
 let tray = null;
 let inbox = null;
@@ -39,6 +41,8 @@ function snapshot() {
     ...store.snapshot(filter, muted),
     bridge: bridgeConnected,
     phonebookError,
+    phonebookAt,
+    phonebookCount,
     shortcut: toggleAccel,
     shortcutProblem: toggleProblem,
   };
@@ -98,7 +102,10 @@ function saveAvatar(key, base64) {
 function applyContacts(list, error = null) {
   if (error) {
     console.log(`phone book unavailable: ${error}`);
-    if (phonebookError !== error) { phonebookError = error; pushState(); }
+    // the phone answered, it just had nothing to give: the sync is over either way
+    phonebookError = error;
+    phonebookAt = Date.now();
+    pushState();
     return;
   }
   phonebookError = null;
@@ -119,6 +126,8 @@ function applyContacts(list, error = null) {
     try { fs.unlinkSync(avatarFile(key)); } catch {}
   }
   console.log(`phone book: ${res.count} contacts, ${res.removed.length} gone`);
+  phonebookAt = Date.now();
+  phonebookCount = res.count;
   // a strip emptied by the book itself (not by the user) may be filled again
   if (before > 0 && store.strip().length === 0) store.setSetting("strip_seeded", "0");
   seedStrip();

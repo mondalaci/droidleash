@@ -21,12 +21,19 @@ deliberate: the desktop app is finished and testable before the bridge exists.
 - **A phone book** of its own, the third tab next to Unread and All: every contact from the
   phone, searchable as you type and ignoring accents (`meszaros` finds `Mészáros`, a few digits
   find the number). Each row pins or unpins a person with a click, and rows can be dragged up
-  into the quick-call strip.
+  into the quick-call strip — the strip is a drop target in every view, whether or not a phone
+  is connected.
 - **A quick-call strip** under the titlebar: contacts are dragged in from the phone book, dragged
-  to reorder, and dragged out to remove. Avatars are the real contact photos, cached beside the
-  database so they survive the phone going away.
+  to reorder, and dropped on the bin that opens at the end of the strip while dragging to remove
+  them. There is no `+` tile — the **Book** tab is the way in, and an empty strip says so.
+  Avatars are the real contact photos, cached beside the database so they survive the phone
+  going away.
 - **Message rows borrow those photos too**, matched by contact name or by the last nine digits
   of the number.
+- **The bridge says what it is doing** where the strip ends: a pulsing dot and *Waiting for
+  phone* while nothing is connected, an indeterminate bar while a phone-book sync is in flight,
+  then *Synced 42 contacts* or *No answer from the phone*. Nothing is dimmed to mean "no phone" —
+  the strip keeps its full colour, and only a call's own affordance is greyed.
 - **A rebindable show/hide shortcut** — the gear in the titlebar, click the keycap, press the
   combination. It is registered globally and remembered across restarts; Backspace clears it.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,

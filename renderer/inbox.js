@@ -37,13 +37,13 @@ function render() {
 
   $("list").hidden = !onMessages;
   $("book").hidden = onMessages;
-  $("qc-add").classList.toggle("on", !onMessages);
   $("accel").textContent = state.shortcut || "none";
 
   if (onMessages) renderMessages();
   else renderBook();
 
   renderStrip();
+  paintStatus();
   requestAnimationFrame(fit);
 }
 
@@ -143,11 +143,13 @@ function renderStrip() {
   row.innerHTML = "";
   const people = state.contacts || [];
   if (!people.length) {
-    const hint = document.createElement("div");
+    // an empty strip still adds: the hint is the way into the phone book
+    const hint = document.createElement("button");
     hint.className = "qc-hint";
     hint.textContent = book.length
       ? "Drag people here from the phone book"
       : "Open the phone book to add people";
+    hint.onclick = () => showView("book");
     row.appendChild(hint);
   }
   for (const p of people) row.appendChild(personEl(p));
@@ -157,6 +159,59 @@ function personByKey(key) {
   return (state.contacts || []).find((c) => c.key === key)
     || book.find((c) => c.key === key)
     || { key, name: key, avatar: null };
+}
+
+// ---------------------------------------------------------------- bridge status
+
+// The phone dials in whenever it can; the desktop cannot rush it, so "waiting" is a
+// pulse rather than a bar. A sync that the desktop did ask for gets a bar, because it
+// is the one thing here with a real end.
+const WAITING = "Waiting for phone";
+const SYNC_TIMEOUT = 12000;
+
+let status = { phase: "waiting", label: WAITING, timer: 0 };
+let lastBridge = null;   // null until the first state arrives
+let syncFrom = 0;        // phonebookAt when the current sync was asked for
+
+function paintStatus() {
+  const el = $("qc-status");
+  el.hidden = status.phase === "idle" || (drag && drag.active);
+  el.className = `qc-status ${status.phase}`;
+  $("qc-status-label").textContent = status.label;
+  el.title = status.phase === "waiting"
+    ? "The phone connects to this machine over Wi-Fi when smsbridge is open on it"
+    : status.label;
+}
+
+/** Whatever is true when there is nothing to report: waiting if the phone is away, else silence. */
+function restStatus() {
+  if (state.bridge) setStatus("idle", "");
+  else setStatus("waiting", WAITING);
+}
+
+/** Move the indicator on; `hideAfter` returns it to that resting state. */
+function setStatus(phase, label, hideAfter = 0) {
+  clearTimeout(status.timer);
+  status.phase = phase;
+  status.label = label;
+  if (hideAfter) status.timer = setTimeout(restStatus, hideAfter);
+  paintStatus();
+}
+
+function beginSync() {
+  syncFrom = state.phonebookAt || 0;
+  setStatus("syncing", "Syncing phone book");
+  status.timer = setTimeout(() => {
+    if (status.phase === "syncing") setStatus("failed", "No answer from the phone", 5000);
+  }, SYNC_TIMEOUT);
+}
+
+/** A state push carrying a fresher phone book is the sync finishing. */
+function syncFinished(s) {
+  if (status.phase !== "syncing" || !s.phonebookAt || s.phonebookAt === syncFrom) return;
+  if (s.phonebookError) setStatus("failed", "Phone book not allowed", 5000);
+  else if (s.phonebookCount > 0) setStatus("ready", `Synced ${s.phonebookCount} contacts`, 2600);
+  else setStatus("ready", "Phone connected", 2600);
 }
 
 // ---------------------------------------------------------------- phone book view
@@ -282,6 +337,28 @@ const overStrip = (x, y) => {
   return x >= r.left && x <= r.right && y >= r.top - 10 && y <= r.bottom + 10;
 };
 
+/** Only what is in the strip can be taken out of it. */
+const inStrip = (key) => (state.contacts || []).some((c) => c.key === key);
+
+const overTrash = (x, y) => {
+  const t = $("qc-trash");
+  if (t.hidden) return false;
+  const r = t.getBoundingClientRect();
+  return x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 6 && y <= r.bottom + 6;
+};
+
+function showTrash() {
+  const t = $("qc-trash");
+  t.classList.remove("over");
+  t.hidden = false;                        // its entrance animation is the reveal
+}
+
+function hideTrash() {
+  const t = $("qc-trash");
+  t.classList.remove("over");
+  t.hidden = true;
+}
+
 function beginDrag(ev, key, source, el) {
   if (ev.button !== 0) return;
   drag = {
@@ -319,6 +396,8 @@ function startGhost(ev) {
   document.body.appendChild(ghost);
   drag.ghost = ghost;
   drag.el.classList.add("dragging");
+  if (inStrip(drag.key)) showTrash();      // nothing to remove, nothing to offer
+  paintStatus();                           // the bin has the end of the strip now
 }
 
 /** Show where the avatar would land, or nowhere when the pointer leaves the strip. */
@@ -326,6 +405,16 @@ function placeSlot(x, y) {
   const row = $("qc-row");
   const slot = row.querySelector(".qc-slot") || document.createElement("span");
   slot.className = "qc-slot";
+
+  // the bin replaces the drop marker: a contact is either placed or taken out
+  if (overTrash(x, y)) {
+    slot.remove();
+    $("qc-trash").classList.add("over");
+    drag.ghost.classList.add("away");
+    return;
+  }
+  $("qc-trash").classList.remove("over");
+  drag.ghost.classList.remove("away");
   if (!overStrip(x, y)) { slot.remove(); return; }
 
   const others = [...row.querySelectorAll(".qc")].filter((el) => el !== drag.el);
@@ -350,14 +439,20 @@ function endDrag(ev) {
     return;
   }
   lastDragEnd = Date.now();
+  const onTrash = overTrash(ev.clientX, ev.clientY);
+  hideTrash();
   if (d.ghost) d.ghost.remove();
   d.el.classList.remove("dragging");
 
   const row = $("qc-row");
   const slot = row.querySelector(".qc-slot");
-  const inside = overStrip(ev.clientX, ev.clientY);
+  const inside = !onTrash && overStrip(ev.clientX, ev.clientY);
 
-  if (inside) {
+  if (onTrash && inStrip(d.key)) {       // dropped on the bin
+    if (slot) slot.remove();
+    if (d.source === "strip") d.el.remove();
+    window.sms.act({ action: "unpin", key: d.key });
+  } else if (inside) {
     // rebuild the order around the drop marker and commit it
     if (d.source === "strip") {
       d.el.remove();
@@ -369,11 +464,10 @@ function endDrag(ev) {
     if (slot) slot.remove();
     const keys = [...row.querySelectorAll(".qc")].map((el) => el.dataset.key);
     window.sms.act({ action: "stripOrder", keys });
-  } else if (d.source === "strip") {
-    window.sms.act({ action: "unpin", key: d.key });
   } else {
-    renderStrip();                       // nothing moved; put the strip back
+    renderStrip();                       // dropped nowhere: put the strip back
   }
+  paintStatus();
 }
 
 // ---------------------------------------------------------------- wiring
@@ -402,8 +496,11 @@ $("book-list").addEventListener("click", (ev) => {
   togglePin(el.dataset.key);
 });
 
-$("qc-add").onclick = () => showView(view === "book" ? "messages" : "book");
-$("book-sync").onclick = () => window.sms.act({ action: "syncContacts" });
+$("book-sync").onclick = () => {
+  if (!state.bridge) { setStatus("failed", "No phone to sync with", 3500); return; }
+  window.sms.act({ action: "syncContacts" });
+  beginSync();
+};
 $("book-search").oninput = () => renderBook();
 
 $("tab-unread").onclick = () => { window.sms.act({ action: "filter", value: "unread" }); showView("messages"); };
@@ -470,8 +567,23 @@ function fit() {
 }
 
 window.sms.onState((s) => {
+  const connected = !!s.bridge;
+  const first = lastBridge === null;
+  const wasConnected = lastBridge;
+  lastBridge = connected;
+
   state = s;
   if (!capturing) disarmCapture();
+
+  if (first) {
+    setStatus(connected ? "ready" : "waiting", connected ? "Phone connected" : WAITING,
+      connected ? 2400 : 0);
+  } else if (connected !== wasConnected) {
+    if (connected) beginSync(); else setStatus("waiting", WAITING);
+  } else {
+    syncFinished(s);
+  }
+
   render();
   if (!capturing && state.shortcutProblem) {
     $("accel-note").textContent = `${state.shortcutProblem} — try another combination.`;

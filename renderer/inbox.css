@@ -154,7 +154,7 @@ body {
 }
 .qc:hover { background: var(--hover); }
 .qc:active .qc-face { transform: scale(.94); }
-.qc.off { opacity: .42; cursor: default; }
+.qc.off { cursor: default; }
 .qc.off:hover { background: transparent; }
 .qc.dragging { opacity: .25; }
 
@@ -191,7 +191,7 @@ body {
 }
 .qc-badge svg { width: 9px; height: 9px; fill: currentColor; }
 .qc:hover .qc-badge, .qc:focus-visible .qc-badge { opacity: 1; transform: scale(1); }
-.qc.off .qc-badge { display: none; }
+.qc.off .qc-badge { background: #8d939b; }
 
 .qc-name {
   max-width: 52px;
@@ -200,24 +200,98 @@ body {
 }
 .qc:hover .qc-name { color: var(--ink); }
 
-/* the tile that opens the phone book */
-.qc-add {
+/* the bin that appears while a contact is being dragged */
+.qc-trash {
   flex: none;
-  width: 34px; height: 34px;
-  margin: 5px 0 0 2px;
-  display: flex; align-items: center; justify-content: center;
-  border: 1px dashed #cfd4db; border-radius: 50%;
-  background: transparent; color: #9aa0a8;
-  font: 16px/1 Ubuntu, sans-serif; cursor: pointer;
-  transition: border-color .12s ease, color .12s ease, background .12s ease;
+  align-self: center;
+  height: 34px;
+  min-width: 104px;
+  padding: 0 12px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px dashed #dcb6b2; border-radius: 9px;
+  background: #fdf7f7; color: #be8882;
+  font: inherit; font-size: 11px; font-weight: 700; letter-spacing: .2px;
+  white-space: nowrap;
+  animation: trash-in .14s ease;
+  transition: transform .1s ease, background .12s ease, border-color .12s ease, color .12s ease;
 }
-.qc-add:hover { border-color: var(--chip-ink); color: var(--chip-ink); background: var(--accent-soft); }
-.qc-add.on { border-style: solid; border-color: var(--chip-ink); color: #fff; background: var(--chip-ink); }
+.qc-trash[hidden] { display: none; }
+.qc-trash svg { width: 13px; height: 13px; fill: currentColor; }
+.qc-trash.over {
+  border-style: solid; border-color: var(--danger);
+  background: #fbe3e1; color: var(--danger);
+  transform: scale(1.06);
+}
+@keyframes trash-in {
+  from { opacity: 0; transform: scale(.9); }
+  to   { opacity: 1; transform: scale(1); }
+}
 
 .qc-hint {
   align-self: center;
-  color: #a8aeb6; font-size: 11.5px; font-style: italic;
-  padding-left: 2px; white-space: nowrap;
+  border: 0; background: transparent;
+  color: #a8aeb6; font: inherit; font-size: 11.5px; font-style: italic;
+  padding: 4px 2px; cursor: pointer;
+  white-space: nowrap;
+}
+.qc-hint:hover { color: var(--chip-ink); text-decoration: underline; }
+
+/* the bridge's state: a waiting pulse, then the progress of a phone-book sync */
+.qc-status {
+  flex: none;
+  align-self: center;
+  width: 132px;
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 1px 2px;
+}
+.qc-status[hidden] { display: none; }
+.qc-status-head { display: flex; align-items: center; gap: 6px; min-height: 12px; }
+.qc-status-label {
+  flex: 1; min-width: 0;
+  color: #8d939b; font-size: 10.5px; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.qc-status-dot {
+  flex: none;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: #d99a2b;
+  animation: qc-pulse 1.7s ease-in-out infinite;
+}
+.qc-status-track {
+  height: 4px;
+  border-radius: 3px;
+  background: #e9edf3;
+  overflow: hidden;
+}
+.qc-status-fill {
+  display: block;
+  height: 100%; width: 100%;
+  border-radius: 2px;
+  background: #2e7d43;
+  transition: width .18s ease, background .18s ease;
+}
+
+/* a sync in flight: the dot steps aside for an indeterminate bar */
+.qc-status:not(.waiting) .qc-status-dot { display: none; }
+.qc-status.syncing .qc-status-label { color: var(--chip-ink); }
+.qc-status.syncing .qc-status-fill {
+  width: 42%;
+  background: var(--chip-ink);
+  animation: qc-sweep 1.15s ease-in-out infinite;
+}
+.qc-status.waiting .qc-status-track { display: none; }
+.qc-status.ready .qc-status-label { color: #2e7d43; }
+.qc-status.failed .qc-status-fill { background: var(--danger); }
+.qc-status.failed .qc-status-label { color: var(--danger); }
+
+@keyframes qc-pulse {
+  0%, 100% { opacity: .3; transform: scale(.75); }
+  50%      { opacity: 1; transform: scale(1); }
+}
+@keyframes qc-sweep {
+  from { transform: translateX(-105%); }
+  to   { transform: translateX(275%); }
 }
 
 /* where the dragged avatar will land */
@@ -235,7 +309,10 @@ body {
   background: var(--hover);
   box-shadow: 0 6px 18px rgba(20, 21, 26, .18);
   opacity: .95;
+  transition: opacity .1s ease;
 }
+/* dropped into the bin: the avatar goes away instead of sitting on top of it */
+.qc.ghost.away { opacity: 0; }
 
 /* ---------- phone book ---------- */
 .body { flex: 1; display: flex; min-height: 0; }
