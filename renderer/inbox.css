@@ -193,6 +193,25 @@ body {
 .qc:hover .qc-badge, .qc:focus-visible .qc-badge { opacity: 1; transform: scale(1); }
 .qc.off .qc-badge { background: #8d939b; }
 
+/* Alt is held: the strip is numbered from the left, 0 being the tenth person */
+.qc-num {
+  position: absolute; left: -4px; top: -4px;
+  z-index: 1;
+  min-width: 16px; height: 16px;
+  padding: 0 3px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  background: var(--ink); color: #fff;
+  border: 2px solid var(--bg);
+  font-size: 9.5px; font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0; transform: scale(.7);
+  transition: opacity .12s ease, transform .12s ease;
+}
+body.alt .qc-num { opacity: 1; transform: scale(1); }
+body.alt .qc.off .qc-num { background: #9aa0a8; }
+
 .qc-name {
   max-width: 52px;
   color: var(--ink-soft); font-size: 10.5px; line-height: 1.1;

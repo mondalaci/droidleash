@@ -28,6 +28,9 @@ deliberate: the desktop app is finished and testable before the bridge exists.
   them. There is no `+` tile — the **Book** tab is the way in, and an empty strip says so.
   Avatars are the real contact photos, cached beside the database so they survive the phone
   going away.
+- **Holding `Alt` numbers the strip** from the left, 1 through 9 and 0 for the tenth; press
+  `Alt` with one of those digits and the person under it is dialled. Nothing is registered
+  globally, so the digits only exist while the inbox has the keyboard.
 - **Message rows borrow those photos too**, matched by contact name or by the last nine digits
   of the number.
 - **The bridge says what it is doing** where the strip ends: a pulsing dot and *Waiting for

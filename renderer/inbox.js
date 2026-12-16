@@ -8,6 +8,7 @@ let sheetOpen = false;
 let capturing = false;
 let drag = null;        // { key, source, el, x0, y0, active, ghost, person }
 let lastDragEnd = 0;
+let altHeld = false;    // Alt is down: the strip is showing its digits
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -127,12 +128,15 @@ const face = (p) => p.avatar
 
 // ---------------------------------------------------------------- quick call strip
 
-function personEl(p) {
+function personEl(p, index) {
   const el = document.createElement("button");
   el.className = "qc" + (state.bridge ? "" : " off");
   el.dataset.key = p.key;
   el.title = state.bridge ? `Call ${p.name}` : `${p.name} — no phone connected`;
-  el.innerHTML = `<span class="qc-face">${face(p)}<span class="qc-badge">${PHONE}</span></span>` +
+  // Alt numbers the strip from the left; 0 is the tenth person, and no one after that
+  const num = index == null || index > 9
+    ? "" : `<span class="qc-num">${index === 9 ? 0 : index + 1}</span>`;
+  el.innerHTML = `<span class="qc-face">${num}${face(p)}<span class="qc-badge">${PHONE}</span></span>` +
     `<span class="qc-name">${esc(p.name)}</span>`;
   return el;
 }
@@ -152,7 +156,18 @@ function renderStrip() {
     hint.onclick = () => showView("book");
     row.appendChild(hint);
   }
-  for (const p of people) row.appendChild(personEl(p));
+  for (let i = 0; i < people.length; i++) row.appendChild(personEl(people[i], i));
+}
+
+/** The strip index a digit addresses: 1–9 are the first nine, 0 is the tenth. */
+const digitIndex = (key) => (/^[0-9]$/.test(key) ? (key === "0" ? 9 : key.charCodeAt(0) - 49) : -1);
+
+/** Alt down shows every contact's digit; letting go of it hides them again. */
+function showNumbers(on) {
+  on = !!on;
+  if (on === altHeld) return;
+  altHeld = on;
+  document.body.classList.toggle("alt", on);
 }
 
 function personByKey(key) {
@@ -305,6 +320,7 @@ const NOTE_IDLE = "Click the shortcut, then press the combination. Escape cancel
 
 function armCapture() {
   capturing = true;
+  showNumbers(false);            // Alt is a modifier too; no digits while a combination is being read
   // let go of the global grabs: the current combination must reach us, not toggle the window
   window.sms.act({ action: "captureStart" });
   const el = $("accel");
@@ -537,6 +553,20 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
+  // Alt numbers the strip from the left, and Alt+<digit> dials the person under it
+  const altAlone = e.altKey && !e.ctrlKey && !e.metaKey;
+  showNumbers(altAlone);
+  if (altAlone && !e.shiftKey) {
+    const i = digitIndex(e.key);
+    const p = i >= 0 ? (state.contacts || [])[i] : null;
+    if (p) {
+      e.preventDefault();
+      if (state.bridge) window.sms.act({ action: "callSender", sender: p.key });
+      else setStatus("failed", "No phone to call from", 3500);
+      return;
+    }
+  }
+
   if (e.key === "Escape") {
     if (sheetOpen) { toggleSheet(false); return; }
     if (view === "book") { showView("messages"); return; }
@@ -551,6 +581,9 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "a") { window.sms.act({ action: "markAllRead" }); e.preventDefault(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "m") { window.sms.act({ action: "mute", muted: !state.muted }); e.preventDefault(); }
 });
+// letting go of Alt (or of the window) takes the digits away
+document.addEventListener("keyup", (e) => { if (!e.altKey) showNumbers(false); });
+window.addEventListener("blur", () => showNumbers(false));
 
 // size the window to its content, capped
 function fit() {
