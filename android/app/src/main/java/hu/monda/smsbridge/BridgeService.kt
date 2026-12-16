@@ -78,6 +78,8 @@ class BridgeService : Service() {
     // call state
     private var ringing = false
     private var offhook = false
+    private var missedCeilingAfter = -1L
+    private var missedCeiling = -1L
 
     override fun onCreate() {
         super.onCreate()
@@ -204,10 +206,21 @@ class BridgeService : Service() {
                 updateNotification()
                 flushPending()
                 sendContacts()
+                syncMissedCalls()
             }
             "send-sms" -> sendSms(msg.optString("to"), msg.optString("text"))
             "call" -> placeCall(msg.optString("number"))
             "sync-contacts" -> sendContacts()
+            "sync-missed" -> syncMissedCalls()
+            "missed-ack" -> {
+                val id = msg.optLong("call_id", -1L)
+                var next = maxOf(prefs.missedCursor, id)
+                // on the first sync skip older already-seen entries beyond the recovered ones
+                if (missedCeilingAfter >= 0 && id >= missedCeilingAfter) {
+                    next = maxOf(next, missedCeiling)
+                }
+                if (next > prefs.missedCursor) prefs.missedCursor = next
+            }
             "pong" -> {}
         }
     }
@@ -330,9 +343,19 @@ class BridgeService : Service() {
             TelephonyManager.CALL_STATE_OFFHOOK -> offhook = true
             TelephonyManager.CALL_STATE_IDLE -> {
                 if (ringing && !offhook) {
-                    emit(JSONObject().put("t", "missed-call")
-                        .put("sender", lastMissedNumber())
-                        .put("ts", System.currentTimeMillis()))
+                    val granted = ContextCompat.checkSelfPermission(
+                        this, Manifest.permission.READ_CALL_LOG
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        // the listener no longer reports numbers: catch up from the call log.
+                        // the entry can land a moment after the call goes idle, so look twice.
+                        syncMissedCalls()
+                        handler.postDelayed({ syncMissedCalls() }, 1500)
+                    } else {
+                        emit(JSONObject().put("t", "missed-call")
+                            .put("sender", "unknown")
+                            .put("ts", System.currentTimeMillis()))
+                    }
                 }
                 ringing = false
                 offhook = false
@@ -340,21 +363,84 @@ class BridgeService : Service() {
         }
     }
 
-    /** The listener no longer reports numbers, so read the newest missed entry. */
-    private fun lastMissedNumber(): String {
+    /**
+     * Send every missed call from the phone's call log the desktop has not acknowledged.
+     * The first run after installing this version recovers recent calls (last 48h) that the
+     * old live-only listener may have lost while the desktop was asleep.
+     */
+    private fun syncMissedCalls() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG)
-            != PackageManager.PERMISSION_GRANTED) return "unknown"
-        return try {
+            != PackageManager.PERMISSION_GRANTED
+        ) return
+        val first = prefs.missedCursor < 0
+        val now = System.currentTimeMillis()
+        val selection: String
+        val args: Array<String>
+        if (first) {
+            // only unseen missed calls are what the phone still shows as "missed";
+            // older entries were already seen on the phone before the bridge existed
+            selection = "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls.NEW} = 1 AND ${CallLog.Calls.DATE} >= ?"
+            args = arrayOf(CallLog.Calls.MISSED_TYPE.toString(),
+                (now - 48L * 60 * 60 * 1000).toString())
+        } else {
+            selection = "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls._ID} > ?"
+            args = arrayOf(CallLog.Calls.MISSED_TYPE.toString(), prefs.missedCursor.toString())
+        }
+        val rows = mutableListOf<Triple<Long, String, Long>>()
+        try {
             contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
-                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE),
-                "${CallLog.Calls.TYPE} = ?",
-                arrayOf(CallLog.Calls.MISSED_TYPE.toString()),
-                "${CallLog.Calls.DATE} DESC"
-            )?.use { c -> if (c.moveToFirst()) c.getString(0) ?: "unknown" else "unknown" }
-                ?: "unknown"
+                arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.DATE),
+                selection, args, "${CallLog.Calls._ID} ASC"
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val number = c.getString(1)?.takeIf { it.isNotEmpty() } ?: "unknown"
+                    val date = c.getLong(2).takeIf { it > 0 } ?: now
+                    rows.add(Triple(id, number, date))
+                }
+            }
         } catch (e: Exception) {
-            "unknown"
+            Log.w(TAG, "call log read failed: ${e.message}")
+            return
+        }
+        if (rows.isEmpty()) {
+            if (first) {
+                // nothing recent to recover: start watching from the newest existing entry
+                try {
+                    contentResolver.query(
+                        CallLog.Calls.CONTENT_URI,
+                        arrayOf(CallLog.Calls._ID),
+                        "${CallLog.Calls.TYPE} = ?",
+                        arrayOf(CallLog.Calls.MISSED_TYPE.toString()),
+                        "${CallLog.Calls._ID} DESC"
+                    )?.use { c -> if (c.moveToFirst()) prefs.missedCursor = c.getLong(0) }
+                } catch (e: Exception) { /* retry next sync */ }
+            }
+            return
+        }
+        if (first) {
+            // once the recovered entries are acknowledged, jump past any older missed entries
+            // left in the log so the next sync does not replay them
+            try {
+                contentResolver.query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls._ID),
+                    "${CallLog.Calls.TYPE} = ?",
+                    arrayOf(CallLog.Calls.MISSED_TYPE.toString()),
+                    "${CallLog.Calls._ID} DESC"
+                )?.use { c -> if (c.moveToFirst()) {
+                    missedCeiling = c.getLong(0)
+                    missedCeilingAfter = rows.last().first
+                } }
+            } catch (e: Exception) { /* ack still advances to the recovered id */ }
+        }
+        Log.i(TAG, "syncing ${rows.size} missed call(s)")
+        for ((id, number, date) in rows) {
+            emit(JSONObject().put("t", "missed-call")
+                .put("sender", number)
+                .put("ts", date)
+                .put("call_id", id))
         }
     }
 

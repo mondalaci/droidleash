@@ -18,5 +18,10 @@ class Prefs(context: Context) {
         get() = sp.getString("token", "") ?: ""
         set(v) = sp.edit().putString("token", v.trim()).apply()
 
+    /** Highest CallLog _ID whose missed-call frame the desktop acknowledged; -1 = never synced. */
+    var missedCursor: Long
+        get() = sp.getLong("missed_cursor", -1L)
+        set(v) = sp.edit().putLong("missed_cursor", v).apply()
+
     fun configured() = host.isNotEmpty() && token.isNotEmpty() && port > 0
 }

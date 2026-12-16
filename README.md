@@ -31,7 +31,9 @@ deliberate: the desktop app is finished and testable before the bridge exists.
   combination. It is registered globally and remembered across restarts; Backspace clears it.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,
   slashed variant while muted.
-- **Missed calls** appear in the inbox and count toward the badge, but never pop a card.
+- **Missed calls** appear in the inbox and count toward the badge, but never pop a card. The
+  phone syncs them from its call log on connect and after the desktop resumes, so calls that
+  arrive while the PC is asleep still show up.
 - **SQLite persistence** via Node's built-in `node:sqlite` — no native module to rebuild.
 
 ## Running it
@@ -57,7 +59,7 @@ node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
 ## Tests
 
 ```sh
-npm test        # 16 tests: token extraction, SQLite persistence, settings, phone book
+npm test        # 18 tests: token extraction, SQLite persistence, phone book, missed-call sync
 ```
 
 ## How it fits together
@@ -86,6 +88,17 @@ The phone book comes the other way, one frame per sync, photos as base64 JPEG th
 `{"t":"sync-contacts"}` asks for a fresh one — sent on every connect, and by the *Sync* button
 in the phone-book view. `{"cmd":"contacts","list":[…]}` feeds the same list into the desktop
 over the socket, so the strip and the panel are testable without a phone.
+
+Missed calls go the other way with a CallLog id and timestamp, and the desktop acknowledges
+each one:
+
+```json
+{"t":"missed-call","sender":"+36301234567","ts":1797360000000,"call_id":384}
+{"t":"missed-ack","call_id":384}
+```
+
+`{"t":"sync-missed"}` asks the phone to re-check its call log — sent on every connect and
+when the desktop resumes from sleep.
 
 ## The Android app
 

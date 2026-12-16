@@ -96,6 +96,49 @@ test("a message row borrows the phone-book photo by name or number", () => {
   db.close();
 });
 
+test("missed calls keep the phone's timestamp and dedupe by call log id", () => {
+  const { file, db } = tempDb();
+  const store = new Store(db);
+  const ts = 1797360000000;
+  const first = store.add({ sender: "+36301234567", text: "", kind: "missed-call", ts, callId: 41 });
+  assert.strictEqual(first.ts, ts);
+  assert.strictEqual(first.callId, 41);
+  assert.strictEqual(first.duplicate, undefined);
+
+  const again = store.add({ sender: "+36301234567", text: "", kind: "missed-call", ts, callId: 41 });
+  assert.strictEqual(again.duplicate, true);
+  assert.strictEqual(again.id, first.id);
+  assert.strictEqual(store.messages.length, 1);
+
+  store.add({ sender: "+36307654321", text: "", kind: "missed-call", ts: ts + 60000, callId: 42 });
+  assert.strictEqual(store.unreadCount, 2);
+  db.close();
+
+  const reopened = new Store(openDb(file));
+  assert.strictEqual(reopened.messages.length, 2);
+  assert.strictEqual(reopened.messages[0].callId, 42);
+  assert.strictEqual(reopened.messages[1].ts, ts);
+  reopened.db.close();
+});
+
+test("an old database without call_id is migrated in place", () => {
+  const { file, db } = tempDb();
+  db.exec("DROP TABLE messages");
+  db.exec(`CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '', avatar TEXT, kind TEXT NOT NULL DEFAULT 'sms',
+    code TEXT, code_raw TEXT, ts INTEGER NOT NULL, unread INTEGER NOT NULL DEFAULT 1)`);
+  db.exec("INSERT INTO messages (sender, text, kind, ts) VALUES ('Anna', 'Szia', 'sms', 100)");
+  db.close();
+
+  const migrated = new Store(openDb(file));
+  assert.strictEqual(migrated.messages.length, 1);
+  const msg = migrated.add({ sender: "+36301234567", text: "", kind: "missed-call", ts: 200, callId: 7 });
+  assert.strictEqual(msg.callId, 7);
+  assert.strictEqual(migrated.add({ sender: "+36301234567", text: "", kind: "missed-call", ts: 200, callId: 7 }).duplicate, true);
+  migrated.db.close();
+});
+
 test("settings round-trip", () => {
   const { db } = tempDb();
   const store = new Store(db);

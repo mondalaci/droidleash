@@ -2,7 +2,7 @@
 // Owns the message store, the tray badge, the inbox window and the cards.
 // The Android bridge will talk to the unix socket below.
 
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, nativeImage, clipboard, screen } = require("electron");
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, nativeImage, clipboard, screen, powerMonitor } = require("electron");
 const path = require("path");
 const net = require("net");
 const fs = require("fs");
@@ -141,8 +141,12 @@ function seedStrip() {
 
 // ---------------------------------------------------------------- delivery
 
-function deliver({ sender, text, avatar = null, kind = "sms" }) {
-  const msg = store.add({ sender: sender || "Unknown", text, avatar, kind });
+function deliver({ sender, text, avatar = null, kind = "sms", ts = null, callId = null }) {
+  const msg = store.add({ sender: sender || "Unknown", text, avatar, kind, ts, callId });
+  if (msg.duplicate) {
+    console.log(`duplicate ${kind} from ${msg.sender} (call ${callId}) ignored`);
+    return msg;
+  }
   console.log(`stored ${kind} from ${msg.sender} (unread ${store.unreadCount})`);
   if (kind === "missed-call") {
     console.log("no card: missed calls never pop up");
@@ -556,14 +560,19 @@ if (!app.requestSingleInstanceLock()) {
       port,
       token,
       onEvent: (ev) => {
-        if (ev.type === "sms") deliver({ sender: ev.sender, text: ev.text });
-        else if (ev.type === "missed-call") deliver({ sender: ev.sender, text: "", kind: "missed-call" });
+        if (ev.type === "sms") deliver({ sender: ev.sender, text: ev.text, ts: ev.ts });
+        else if (ev.type === "missed-call") {
+          deliver({ sender: ev.sender, text: "", kind: "missed-call", ts: ev.ts, callId: ev.callId });
+        }
       },
       onContacts: (list, error) => applyContacts(list, error),
       onClientsChanged: (n) => {
         bridgeConnected = n > 0;
         console.log(`bridge: ${n} phone(s) connected`);
-        if (n > 0) bridge.requestContacts();
+        if (n > 0) {
+          bridge.requestContacts();
+          bridge.requestMissedCalls();
+        }
         pushState();
       },
     });
@@ -578,6 +587,12 @@ if (!app.requestSingleInstanceLock()) {
     toggleAccel = store.setting("toggle_shortcut", DEFAULT_TOGGLE_ACCEL) || "";
     registerShortcuts();
     console.log(`show/hide shortcut: ${toggleAccel || "none"}`);
+    // a connection that survived sleep can be stale; ask the phone to re-check
+    // its call log as soon as the machine is back, not only on a fresh socket
+    powerMonitor.on("resume", () => {
+      if (bridgeConnected) bridge.requestMissedCalls();
+      console.log("resumed: phone asked for missed calls");
+    });
     console.log("ready");
   });
   app.on("window-all-closed", (e) => e.preventDefault());
