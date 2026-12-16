@@ -1,4 +1,4 @@
-package hu.monda.smsbridge
+package hu.monda.droidleash
 
 import android.content.BroadcastReceiver
 import android.content.Context

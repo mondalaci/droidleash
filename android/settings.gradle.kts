@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "smsbridge"
+rootProject.name = "droidleash"
 include(":app")

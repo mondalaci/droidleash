@@ -7,7 +7,7 @@ const { openDb } = require("../lib/db");
 const { Store } = require("../lib/store");
 
 function tempDb() {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "smsbridge-")), "test.db");
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "droidleash-")), "test.db");
   return { file, db: openDb(file) };
 }
 

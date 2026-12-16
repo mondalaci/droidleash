@@ -1,10 +1,10 @@
-package hu.monda.smsbridge
+package hu.monda.droidleash
 
 import android.content.Context
 
 /** Connection settings, kept in SharedPreferences. */
 class Prefs(context: Context) {
-    private val sp = context.getSharedPreferences("smsbridge", Context.MODE_PRIVATE)
+    private val sp = context.getSharedPreferences("droidleash", Context.MODE_PRIVATE)
 
     var host: String
         get() = sp.getString("host", "") ?: ""

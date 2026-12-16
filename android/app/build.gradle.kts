@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "hu.monda.smsbridge"
+    namespace = "hu.monda.droidleash"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "hu.monda.smsbridge"
+        applicationId = "hu.monda.droidleash"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

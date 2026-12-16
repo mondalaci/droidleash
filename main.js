@@ -1,4 +1,4 @@
-// SMS Bridge — desktop side.
+// Droidleash — desktop side.
 // Owns the message store, the tray badge, the inbox window and the cards.
 // The Android bridge will talk to the unix socket below.
 
@@ -11,7 +11,7 @@ const { Store } = require("./lib/store");
 const { openDb } = require("./lib/db");
 const { Bridge } = require("./lib/bridge");
 
-const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "smsbridge.sock");
+const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "droidleash.sock");
 const MARK_READ_ACCEL = "Control+Alt+R";
 const DEFAULT_TOGGLE_ACCEL = "Control+Alt+S";
 const INBOX_WIDTH = 560;
@@ -22,6 +22,7 @@ const MISSED_SYNC_MS = 3 * 60 * 1000;
 
 let store = null;
 let muted = false;
+let darkMode = false;
 let bridge = null;
 let bridgeConnected = false;
 let filter = "unread";
@@ -40,6 +41,7 @@ function snapshot() {
   return {
     ...store.snapshot(filter, muted),
     bridge: bridgeConnected,
+    darkMode,
     phonebookError,
     phonebookAt,
     phonebookCount,
@@ -57,7 +59,7 @@ function pushState() {
 async function refreshTray() {
   if (!tray) return;
   const count = store.unreadCount;
-  tray.setToolTip(count ? `${count} unread${muted ? ", muted" : ""}` : `SMS notifier${muted ? " (muted)" : ""}`);
+  tray.setToolTip(count ? `${count} unread${muted ? ", muted" : ""}` : `Droidleash${muted ? " (muted)" : ""}`);
   if (!iconWin) return;
   try {
     const url = await iconWin.webContents.executeJavaScript(`drawIcon(${count}, ${muted}, 48)`);
@@ -70,6 +72,8 @@ async function refreshTray() {
     if (item && item.checked !== muted) item.checked = muted;
     const read = trayMenu.getMenuItemById("read");
     if (read) read.enabled = count > 0;
+    const dark = trayMenu.getMenuItemById("dark");
+    if (dark && dark.checked !== darkMode) dark.checked = darkMode;
   }
 }
 
@@ -181,7 +185,7 @@ function createInbox() {
     minHeight: 240,
     frame: false,
     show: false,
-    backgroundColor: "#ffffff",
+    backgroundColor: darkMode ? "#17181c" : "#ffffff",
     skipTaskbar: false,
     webPreferences: { preload: path.join(__dirname, "preload-inbox.js") },
   });
@@ -263,7 +267,7 @@ let trayMenu = null;
 
 function buildTray(icon) {
   tray = new Tray(icon);
-  tray.setToolTip("SMS notifier");
+  tray.setToolTip("Droidleash");
   tray.on("click", toggleInbox);
 
   trayMenu = Menu.buildFromTemplate([
@@ -273,6 +277,10 @@ function buildTray(icon) {
     {
       id: "mute", label: "Mute notifications", type: "checkbox", checked: muted,
       click: (item) => setMuted(item.checked, "tray menu"),
+    },
+    {
+      id: "dark", label: "Dark mode", type: "checkbox", checked: darkMode,
+      click: (item) => setDarkMode(item.checked, "tray menu"),
     },
     { type: "separator" },
     { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
@@ -308,6 +316,14 @@ function setMuted(value, why = "command") {
   muted = !!value;
   if (store) store.setSetting("muted", muted ? "1" : "0");
   console.log(`mute ${muted ? "on" : "off"} (${why})`);
+  afterChange();
+}
+
+function setDarkMode(value, why = "command") {
+  darkMode = !!value;
+  if (store) store.setSetting("dark_mode", darkMode ? "1" : "0");
+  if (inbox && !inbox.isDestroyed()) inbox.setBackgroundColor(darkMode ? "#17181c" : "#ffffff");
+  console.log(`dark mode ${darkMode ? "on" : "off"} (${why})`);
   afterChange();
 }
 
@@ -431,6 +447,9 @@ function handleCommand(cmd) {
     case "set-mute":
       setMuted(cmd.muted);
       return { ok: true, muted };
+    case "set-dark":
+      setDarkMode(cmd.dark, "command");
+      return { ok: true, darkMode };
     case "shot": {
       // pixel-perfect capture through Chromium (no window shadow margins)
       const target = cmd.card ? cards[cards.length - 1] : inbox;
@@ -481,8 +500,8 @@ function handleCommand(cmd) {
       return { ok: true, bounds: inbox ? inbox.getBounds() : null,
                content: inbox ? inbox.getContentSize() : null };
     case "status":
-      return { ok: true, unread: store.unreadCount, muted, messages: store.messages.length,
-               shortcut: toggleAccel };
+      return { ok: true, unread: store.unreadCount, muted, darkMode,
+               messages: store.messages.length, shortcut: toggleAccel };
     case "shortcut":
       return { ok: setToggleAccel(cmd.value, "socket"), shortcut: toggleAccel };
     default:
@@ -500,6 +519,7 @@ ipcMain.on("action", (e, msg) => {
     case "markRead": markRead(msg.id, "inbox row"); break;
     case "filter": filter = msg.value === "all" ? "all" : "unread"; pushState(); break;
     case "mute": setMuted(msg.muted, "inbox"); break;
+    case "darkMode": setDarkMode(msg.dark, "settings"); break;
     case "copy": {
       const m = store.messages.find((x) => x.id === msg.id);
       if (m && m.code) { clipboard.writeText(m.code.code); markRead(msg.id, "copy"); }
@@ -586,9 +606,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => showInbox());
   app.whenReady().then(async () => {
-    store = new Store(openDb(path.join(app.getPath("userData"), "smsbridge.db")));
+    store = new Store(openDb(path.join(app.getPath("userData"), "droidleash.db")));
     muted = store.setting("muted", "0") === "1";
-    console.log(`db: ${store.messages.length} messages, ${store.unreadCount} unread, muted=${muted}`);
+    darkMode = store.setting("dark_mode", "0") === "1";
+    console.log(`db: ${store.messages.length} messages, ${store.unreadCount} unread, muted=${muted}, dark=${darkMode}`);
     let port = Number(store.setting("bridge_port", "8787"));
     let token = store.setting("bridge_token", null);
     if (!token) {

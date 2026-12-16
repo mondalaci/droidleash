@@ -1,4 +1,4 @@
-# smsbridge
+# droidleash
 
 A desktop SMS notifier that puts the code where you need it — in your clipboard — and gets
 out of the way.
@@ -37,6 +37,8 @@ deliberate: the desktop app is finished and testable before the bridge exists.
   phone* while nothing is connected, an indeterminate bar while a phone-book sync is in flight,
   then *Synced 42 contacts* or *No answer from the phone*. Nothing is dimmed to mean "no phone" —
   the strip keeps its full colour, and only a call's own affordance is greyed.
+- **A dark mode setting** in the gear menu (and the tray menu), remembered across restarts.
+  It recolours the inbox window; cards stay dark either way.
 - **A rebindable show/hide shortcut** — the gear in the titlebar, click the keycap, press the
   combination. It is registered globally and remembered across restarts; Backspace clears it.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,
@@ -63,7 +65,7 @@ Drive it from a terminal:
 node cli.js send "Anna" "A kódod: 483920"
 node cli.js call "Édesanyám"
 node cli.js missed-read 384 383    # the phone acknowledged these call-log entries
-node cli.js open | toggle | mark-all-read | mute | unmute | status
+node cli.js open | toggle | mark-all-read | mute | unmute | dark | light | status
 node cli.js call-out "Anna"        # needs the phone bridge; reports "no phone connected"
 node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
 ```
@@ -81,7 +83,7 @@ HTML/CSS/JS — the window and the cards share one design language — and talk 
 process through two small preloads. `lib/tokens.js` holds the code-extraction heuristics,
 `lib/store.js` the SQLite-backed store, `lib/db.js` the schema.
 
-Commands arrive on a unix socket (`$XDG_RUNTIME_DIR/smsbridge.sock`, otherwise `$TMPDIR`),
+Commands arrive on a unix socket (`$XDG_RUNTIME_DIR/droidleash.sock`, otherwise `$TMPDIR`),
 one JSON object per line, and are answered on the same connection:
 
 ```json

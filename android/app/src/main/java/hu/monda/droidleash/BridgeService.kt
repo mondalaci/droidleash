@@ -1,4 +1,4 @@
-package hu.monda.smsbridge
+package hu.monda.droidleash
 
 import android.Manifest
 import android.app.Notification
@@ -42,15 +42,15 @@ import java.util.concurrent.TimeUnit
 class BridgeService : Service() {
 
     companion object {
-        const val ACTION_START = "hu.monda.smsbridge.START"
-        const val ACTION_STOP = "hu.monda.smsbridge.STOP"
-        const val ACTION_SMS = "hu.monda.smsbridge.SMS"
-        const val ACTION_MISSED = "hu.monda.smsbridge.MISSED"
+        const val ACTION_START = "hu.monda.droidleash.START"
+        const val ACTION_STOP = "hu.monda.droidleash.STOP"
+        const val ACTION_SMS = "hu.monda.droidleash.SMS"
+        const val ACTION_MISSED = "hu.monda.droidleash.MISSED"
         const val EXTRA_SENDER = "sender"
         const val EXTRA_TEXT = "text"
 
         const val CHANNEL = "bridge"
-        private const val TAG = "SmsBridge"
+        private const val TAG = "Droidleash"
 
         @Volatile var status: String = "stopped"
             private set
@@ -327,7 +327,7 @@ class BridgeService : Service() {
         @Suppress("DEPRECATION")
         val lock = pm.newWakeLock(
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "smsbridge:call"
+            "droidleash:call"
         )
         // the timeout is a safety net: the in-call UI keeps the display on after this
         lock.acquire(10_000L)
@@ -513,7 +513,7 @@ class BridgeService : Service() {
 
     private fun notification(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("smsbridge")
+            .setContentTitle("Droidleash")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setOngoing(true)

@@ -20,7 +20,7 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
-        android:label="smsbridge"
+        android:label="Droidleash"
         android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
 
         <activity

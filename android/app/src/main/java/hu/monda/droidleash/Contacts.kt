@@ -1,4 +1,4 @@
-package hu.monda.smsbridge
+package hu.monda.droidleash
 
 import android.Manifest
 import android.content.Context
@@ -22,7 +22,7 @@ import java.io.ByteArrayOutputStream
  * whole point of the exercise.
  */
 object Contacts {
-    private const val TAG = "SmsBridge"
+    private const val TAG = "Droidleash"
     private const val THUMB = 96
     private const val QUALITY = 70
     private const val LIMIT = 2000

@@ -4,7 +4,7 @@ const net = require("net");
 const path = require("path");
 const os = require("os");
 
-const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "smsbridge.sock");
+const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "droidleash.sock");
 
 function call(cmd) {
   return new Promise((resolve, reject) => {
@@ -19,8 +19,8 @@ function call(cmd) {
 const [cmd, ...args] = process.argv.slice(2);
 
 (async () => {
-  const usage = "usage: sms send <sender> <text> | call <sender> | missed-read <call_id…> | " +
-                "open | toggle | mark-all-read | mute | unmute | status | shortcut [accelerator]";
+  const usage = "usage: droidleash send <sender> <text> | call <sender> | missed-read <call_id…> | " +
+                "open | toggle | mark-all-read | mute | unmute | dark | light | status | shortcut [accelerator]";
   let out;
   try {
     switch (cmd) {
@@ -32,6 +32,8 @@ const [cmd, ...args] = process.argv.slice(2);
       case "mark-all-read": out = await call({ cmd: "mark-all-read" }); break;
       case "mute": out = await call({ cmd: "set-mute", muted: true }); break;
       case "unmute": out = await call({ cmd: "set-mute", muted: false }); break;
+      case "dark": out = await call({ cmd: "set-dark", dark: true }); break;
+      case "light": out = await call({ cmd: "set-dark", dark: false }); break;
       case "status": out = await call({ cmd: "status" }); break;
       case "shortcut": out = await call({ cmd: "shortcut", value: args[0] || "" }); break;
       case "size": out = await call({ cmd: "size" }); break;

@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const LIST_MAX = 560;
 
-let state = { messages: [], unread: 0, muted: false, filter: "unread", bridge: false, contacts: [], phonebookError: null, shortcut: "" };
+let state = { messages: [], unread: 0, muted: false, darkMode: false, filter: "unread", bridge: false, contacts: [], phonebookError: null, shortcut: "" };
 let book = [];          // the phone book as last received
 let view = "messages";  // messages | book
 let sheetOpen = false;
@@ -20,6 +20,12 @@ const digitsOf = (s) => String(s || "").replace(/\D/g, "");
 const PHONE = `<svg viewBox="0 0 24 24"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.2 1l-2.3 2.2z"/></svg>`;
 
 function render() {
+  document.documentElement.dataset.theme = state.darkMode ? "dark" : "light";
+  const dark = $("dark");
+  dark.className = "switch" + (state.darkMode ? " on" : "");
+  dark.setAttribute("aria-checked", state.darkMode ? "true" : "false");
+  dark.title = state.darkMode ? "Switch to light mode" : "Switch to dark mode";
+
   renderBrand();
   const pill = $("pill");
   pill.textContent = state.unread ? `${state.unread} unread` : "all read";
@@ -54,10 +60,11 @@ let iconKey = "";
 
 /** The systray icon, drawn with the window's ink instead of the panel's. */
 function renderBrand() {
-  const key = `${state.unread}|${state.muted}`;
+  const key = `${state.unread}|${state.muted}|${state.darkMode}`;
   if (key === iconKey) return;
   iconKey = key;
-  $("brand-icon").src = drawIcon(state.unread, state.muted, 48, "#a8aeb6", "#ffffff");
+  const ring = state.darkMode ? "#17181c" : "#ffffff";
+  $("brand-icon").src = drawIcon(state.unread, state.muted, 48, "#a8aeb6", ring);
 }
 
 function renderMessages() {
@@ -194,7 +201,7 @@ function paintStatus() {
   el.className = `qc-status ${status.phase}`;
   $("qc-status-label").textContent = status.label;
   el.title = status.phase === "waiting"
-    ? "The phone connects to this machine over Wi-Fi when smsbridge is open on it"
+    ? "The phone connects to this machine over Wi-Fi when droidleash is open on it"
     : status.label;
 }
 
@@ -254,7 +261,7 @@ function renderBook() {
     list.innerHTML = state.phonebookError
       ? `<div class="book-empty">The phone has not granted contacts access
           (<code>${esc(state.phonebookError)}</code>).<br>
-          Open <b>smsbridge</b> on the phone, tap <b>Grant permissions</b> and allow
+          Open <b>droidleash</b> on the phone, tap <b>Grant permissions</b> and allow
           <b>Contacts</b>, then press Sync.</div>`
       : `<div class="book-empty">No phone book yet. Press Sync, or the phone will send one the
           next time it connects.</div>`;
@@ -525,6 +532,7 @@ $("tab-book").onclick = () => showView("book");
 
 $("mark").onclick = () => window.sms.act({ action: "markAllRead" });
 $("mute").onclick = () => window.sms.act({ action: "mute", muted: !state.muted });
+$("dark").onclick = () => window.sms.act({ action: "darkMode", dark: !state.darkMode });
 $("wmin").onclick = () => window.sms.act({ action: "minimize" });
 $("wclose").onclick = () => window.sms.act({ action: "hide" });
 
