@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.telecom.TelecomManager
 import android.util.Log
 import android.provider.CallLog
@@ -296,6 +297,7 @@ class BridgeService : Service() {
         // ACTION_CALL from a service is aborted by the background-activity-launch rules
         // ("Abort background activity starts"), so the call goes through Telecom instead:
         // it is the system's job to raise the dialer, and it needs no activity of ours.
+        wakeScreen()
         try {
             getSystemService(TelecomManager::class.java)?.placeCall(uri, Bundle())
             Log.i(TAG, "call placed -> $number")
@@ -309,6 +311,27 @@ class BridgeService : Service() {
                 updateNotification()
             }
         }
+    }
+
+    /**
+     * Turn the display on before the call goes out. The dialer has turnScreenOn on its
+     * in-call activity, but that only takes effect once its activity resumes — and an
+     * activity that resumes into a dark screen is paused ("sleep") and recreated before
+     * it draws. On a locked, sleeping phone the in-call UI can therefore take several
+     * seconds to appear, and a short call ends before it is ever seen. With the display
+     * already on, the dialer comes up over the keyguard at once, contact photo and all.
+     */
+    private fun wakeScreen() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isInteractive) return
+        @Suppress("DEPRECATION")
+        val lock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "smsbridge:call"
+        )
+        // the timeout is a safety net: the in-call UI keeps the display on after this
+        lock.acquire(10_000L)
+        Log.i(TAG, "screen woken for the call")
     }
 
     // ---------------------------------------------------------------- calls

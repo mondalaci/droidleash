@@ -145,7 +145,7 @@ What it needs and why:
 | `READ_CONTACTS` | the phone book behind the quick-call strip, photos included |
 | `ACCESS_LOCAL_NETWORK` | Android 16+; open at target 36, gated from 37 |
 
-Three things worth knowing, all learned the hard way:
+Four things worth knowing, all learned the hard way:
 
 - **`ACTION_CALL` from a service is silently dropped.** `startActivity` on a `tel:` intent out of
   the foreground service is refused by the background-activity-launch rules — the call never
@@ -158,6 +158,17 @@ Three things worth knowing, all learned the hard way:
 - **Android picks a default network per app**, and it is not always Wi-Fi. With mobile data up, a
   private address is unroutable; the app therefore binds its socket to the Wi-Fi/Ethernet network
   explicitly instead of trusting the default route.
+- **A call placed from the desktop has to light the phone's display itself.** The dialer's
+  in-call activity carries `turnScreenOn`, but that only applies when the activity resumes —
+  and an activity that resumes into a dark screen is paused (`sleep`) and recreated before it
+  draws. A call placed at a locked, sleeping phone therefore reached the contact with a black
+  display for several seconds, or for its whole length if it was short. `placeCall` now takes
+  a short `SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP` before handing the number to
+  Telecom, so the display is already on when the dialer's screen comes up over the keyguard,
+  photo and all. Android 15+ documents `TURN_SCREEN_ON` as required for that flag, but the
+  permission is `signature|privileged`; the flag still wakes the display on the phone, and the
+  user-grantable alternatives do not exist either (`USE_FULL_SCREEN_INTENT` is privileged
+  here, and a background activity launch needs `SYSTEM_ALERT_WINDOW`).
 - **Cleartext `ws://` is blocked by default** for targetSdk 28+; `usesCleartextTraffic` is set
   deliberately, since the bridge never leaves the LAN.
 
