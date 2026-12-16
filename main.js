@@ -38,6 +38,7 @@ function snapshot() {
     bridge: bridgeConnected,
     phonebookError,
     shortcut: toggleAccel,
+    shortcutProblem: toggleProblem,
   };
 }
 
@@ -301,15 +302,31 @@ function setMuted(value, why = "command") {
 
 // ---------------------------------------------------------------- shortcuts
 
+let toggleProblem = null;
+let captureHeld = false;
+
+/** While a combination is being captured the grabs are in the way, so they are let go. */
+function holdShortcuts(on) {
+  if (on === captureHeld) return;
+  captureHeld = on;
+  if (on) globalShortcut.unregisterAll();
+  else registerShortcuts();
+}
+
 function registerShortcuts() {
   globalShortcut.unregisterAll();
   globalShortcut.register(MARK_READ_ACCEL, () => markAllRead(MARK_READ_ACCEL));
+  toggleProblem = null;
   if (!toggleAccel) return true;
   try {
     const ok = globalShortcut.register(toggleAccel, () => toggleInbox());
-    if (!ok) console.log(`shortcut ${toggleAccel} is taken by something else`);
+    if (!ok) {
+      toggleProblem = `${toggleAccel} is taken by another app`;
+      console.log(`shortcut ${toggleAccel} is taken by something else`);
+    }
     return ok;
   } catch (e) {
+    toggleProblem = `${toggleAccel} is not a valid combination`;
     console.log(`shortcut ${toggleAccel} is not a valid accelerator: ${e.message}`);
     return false;
   }
@@ -320,9 +337,12 @@ function setToggleAccel(value, why = "settings") {
   const next = String(value || "").trim();
   const previous = toggleAccel;
   toggleAccel = next;
+  captureHeld = false;
   if (!registerShortcuts()) {
+    const problem = toggleProblem;
     toggleAccel = previous;
     registerShortcuts();
+    toggleProblem = problem;
     console.log(`shortcut ${next} refused (${why}), kept ${previous || "none"}`);
     pushState();
     return false;
@@ -479,6 +499,8 @@ ipcMain.on("action", (e, msg) => {
     case "callOut": requestCall(msg.id); break;
     case "callSender": requestCall(msg.sender); break;
     case "shortcut": setToggleAccel(msg.value, "settings"); break;
+    case "captureStart": holdShortcuts(true); break;
+    case "captureEnd": holdShortcuts(false); break;
     case "pin": if (store.pin(msg.key)) afterChange(); break;
     case "unpin": if (store.unpin(msg.key)) afterChange(); break;
     case "stripOrder": store.reorderStrip(msg.keys || []); afterChange(); break;
@@ -487,8 +509,8 @@ ipcMain.on("action", (e, msg) => {
       if (bridgeConnected) bridge.requestContacts();
       else console.log("phone book refresh skipped: no phone connected");
       break;
-    case "hide": if (inbox) inbox.hide(); break;
-    case "minimize": if (inbox) inbox.minimize(); break;
+    case "hide": holdShortcuts(false); if (inbox) inbox.hide(); break;
+    case "minimize": holdShortcuts(false); if (inbox) inbox.minimize(); break;
     case "quit": app.isQuitting = true; app.quit(); break;
     case "windowAction": {
       // from a card

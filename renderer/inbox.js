@@ -223,8 +223,15 @@ const KEY_NAMES = {
   Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Insert: "Insert",
 };
 
+/** The modifier presses that arrive before the real key; they are not a shortcut yet. */
+const MODIFIERS = new Set([
+  "Control", "Alt", "Shift", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock",
+  "OS", "Super", "Hyper", "Fn", "FnLock",
+]);
+
 /** Turn a key event into an Electron accelerator, or null when it is not usable. */
 function accelFrom(e) {
+  if (MODIFIERS.has(e.key)) return null;   // a modifier on its own: keep waiting for the key
   const parts = [];
   if (e.ctrlKey) parts.push("Control");
   if (e.altKey) parts.push("Alt");
@@ -234,7 +241,7 @@ function accelFrom(e) {
   let key = e.key;
   if (key.length === 1) key = key.toUpperCase();
   else key = KEY_NAMES[key] || key;
-  if (!key || key === "Unidentified") return null;
+  if (!key || key === "Unidentified" || key === "Dead" || key === "Process") return null;
   parts.push(key);
   return parts.join("+");
 }
@@ -243,6 +250,8 @@ const NOTE_IDLE = "Click the shortcut, then press the combination. Escape cancel
 
 function armCapture() {
   capturing = true;
+  // let go of the global grabs: the current combination must reach us, not toggle the window
+  window.sms.act({ action: "captureStart" });
   const el = $("accel");
   el.textContent = "Press a shortcut…";
   el.classList.add("waiting");
@@ -250,7 +259,9 @@ function armCapture() {
 }
 
 function disarmCapture(text) {
+  const wasCapturing = capturing;
   capturing = false;
+  if (wasCapturing) window.sms.act({ action: "captureEnd" });
   const el = $("accel");
   el.classList.remove("waiting");
   el.textContent = text != null ? text : (state.shortcut || "none");
@@ -458,7 +469,14 @@ function fit() {
   window.sms.act({ action: "width", value: 560 });
 }
 
-window.sms.onState((s) => { state = s; if (!capturing) disarmCapture(); render(); });
+window.sms.onState((s) => {
+  state = s;
+  if (!capturing) disarmCapture();
+  render();
+  if (!capturing && state.shortcutProblem) {
+    $("accel-note").textContent = `${state.shortcutProblem} — try another combination.`;
+  }
+});
 window.sms.onPhonebook((list) => { book = list || []; if (view === "book") renderBook(); renderStrip(); });
 window.sms.ready();
 render();
