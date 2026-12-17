@@ -291,13 +291,11 @@ body {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 5px 2px 4px;
   border: 0; border-radius: 10px; background: transparent;
-  font: inherit; cursor: pointer;
+  font: inherit; cursor: default;
   touch-action: none;
   transition: background .12s ease, opacity .12s ease;
 }
 .qc:hover { background: var(--hover); }
-.qc:active .qc-face { transform: scale(.94); }
-.qc.off { cursor: default; }
 .qc.off:hover { background: transparent; }
 .qc.dragging { opacity: .25; }
 
@@ -305,7 +303,6 @@ body {
   position: relative;
   width: 34px; height: 34px;
   border-radius: 50%;
-  transition: transform .1s ease;
 }
 .qc-face img {
   width: 100%; height: 100%;
@@ -322,21 +319,29 @@ body {
   color: hsl(var(--h) var(--mono-ink-s) var(--mono-ink-l));
   font-size: 12px; font-weight: 700; letter-spacing: .3px;
 }
-.qc-badge {
-  position: absolute; right: -3px; bottom: -2px;
-  width: 16px; height: 16px;
+
+/* hover reveals both actions: call on the left, SMS on the right */
+.qc-act {
+  position: absolute; bottom: -5px;
+  width: 19px; height: 19px;
+  padding: 0;
   display: flex; align-items: center; justify-content: center;
   border-radius: 50%;
   background: var(--chip-ink); color: var(--badge-ink);
   border: 2px solid var(--bg);
-  opacity: 0; transform: scale(.7);
-  transition: opacity .12s ease, transform .12s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .32), 0 0 0 1px rgba(0, 0, 0, .08);
+  cursor: pointer;
+  opacity: 0; pointer-events: none;
 }
-.qc-badge svg { width: 9px; height: 9px; fill: currentColor; }
-.qc:hover .qc-badge, .qc:focus-visible .qc-badge { opacity: 1; transform: scale(1); }
-.qc.off .qc-badge { background: var(--off-badge-bg); }
+.qc-call { left: -6px; }
+.qc-sms { right: -6px; }
+.qc-act svg { width: 11px; height: 11px; fill: currentColor; pointer-events: none; }
+.qc:hover .qc-act, .qc:focus-within .qc-act { opacity: 1; pointer-events: auto; }
+/* Ctrl shows the call icon, Alt shows the SMS icon even without hovering */
+body.ctrl .qc-call, body.alt .qc-sms { opacity: 1; pointer-events: auto; }
+.qc.off .qc-act { background: var(--off-badge-bg); cursor: default; }
 
-/* Alt is held: the strip is numbered from the left, 0 being the tenth person */
+/* the shortcut digit is always on the avatar: 1 through 9, 0 for the tenth */
 .qc-num {
   position: absolute; left: -4px; top: -4px;
   z-index: 1;
@@ -349,11 +354,8 @@ body {
   font-size: 9.5px; font-weight: 700; line-height: 1;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-  opacity: 0; transform: scale(.7);
-  transition: opacity .12s ease, transform .12s ease;
 }
-body.alt .qc-num { opacity: 1; transform: scale(1); }
-body.alt .qc.off .qc-num { background: var(--muted-ink); }
+.qc.off .qc-num { background: var(--muted-ink); }
 
 .qc-name {
   max-width: 52px;
@@ -525,9 +527,6 @@ body.alt .qc.off .qc-num { background: var(--muted-ink); }
 .book-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .book-name { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .book-num { font-size: 11.5px; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.book-mark { flex: none; width: 18px; text-align: center; color: var(--mark-ink); font-size: 14px; line-height: 1; }
-.book-row:hover .book-mark { color: var(--chip-ink); }
-.book-row.pinned .book-mark { color: var(--chip-ink); }
 .book-empty { padding: 18px 14px; color: var(--faint-ink); font-size: 12.5px; line-height: 1.45; }
 
 /* ---------- list ---------- */
@@ -579,7 +578,7 @@ body.alt .qc.off .qc-num { background: var(--muted-ink); }
 .code:active { transform: scale(.97); }
 .code.ok { background: var(--ok-soft); color: var(--ok); }
 
-.call {
+.call, .sms-act {
   flex: none;
   border: 0; background: transparent;
   width: 26px; height: 26px;
@@ -588,9 +587,12 @@ body.alt .qc.off .qc-num { background: var(--muted-ink); }
   color: var(--call-ink);
   transition: background .12s ease, color .12s ease;
 }
-.call svg { width: 15px; height: 15px; fill: currentColor; }
-.call:hover { background: var(--soft-hover-strong); color: var(--chip-ink); }
-.call:disabled { color: var(--call-disabled); cursor: default; background: transparent; }
+.call svg, .sms-act svg { width: 15px; height: 15px; fill: currentColor; }
+.call:hover, .sms-act:hover { background: var(--soft-hover-strong); color: var(--chip-ink); }
+.call:disabled, .sms-act:disabled { color: var(--call-disabled); cursor: default; background: transparent; }
+
+.book-acts { flex: none; display: flex; align-items: center; gap: 2px; }
+.book-acts .call, .book-acts .sms-act { width: 24px; height: 24px; }
 
 .empty {
   display: flex; align-items: center; justify-content: center;

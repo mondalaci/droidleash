@@ -10,8 +10,12 @@ const os = require("os");
 const { Store } = require("./lib/store");
 const { openDb } = require("./lib/db");
 const { Bridge } = require("./lib/bridge");
+const autostart = require("./lib/autostart");
 
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "droidleash.sock");
+// --hidden is what the autostart entry passes: the app comes up in the tray only, and a
+// launch that finds an instance already running leaves its window where it is.
+const HIDDEN_START = process.argv.includes("--hidden");
 const MARK_READ_ACCEL = "Control+Alt+R";
 const DEFAULT_TOGGLE_ACCEL = "Control+Alt+S";
 const INBOX_WIDTH = 560;
@@ -30,6 +34,7 @@ let phonebookError = null;
 let phonebookAt = 0;      // when the last phone book arrived, so the UI can show the sync
 let phonebookCount = 0;
 let toggleAccel = DEFAULT_TOGGLE_ACCEL;
+let startAtLogin = false;
 let tray = null;
 let inbox = null;
 let iconWin = null;
@@ -74,6 +79,8 @@ async function refreshTray() {
     if (read) read.enabled = count > 0;
     const dark = trayMenu.getMenuItemById("dark");
     if (dark && dark.checked !== darkMode) dark.checked = darkMode;
+    const login = trayMenu.getMenuItemById("autostart");
+    if (login && login.checked !== startAtLogin) login.checked = startAtLogin;
   }
 }
 
@@ -229,7 +236,7 @@ function placeCards() {
   }
 }
 
-function showCard(msg) {
+function createCardWindow(additionalArguments) {
   const card = new BrowserWindow({
     width: 380,
     height: 300,
@@ -242,15 +249,11 @@ function showCard(msg) {
     fullscreenable: false,
     webPreferences: {
       preload: path.join(__dirname, "preload-card.js"),
-      additionalArguments: [`--msg=${msg.id}`],
+      additionalArguments,
     },
   });
   card.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   card.loadFile(path.join(__dirname, "renderer/card.html"));
-  card.webContents.on("did-finish-load", () => {
-    const row = store.snapshot("all", muted).messages.find((m) => m.id === msg.id);
-    card.webContents.send("card-data", row);
-  });
   cards.push(card);
   card.on("closed", () => {
     const i = cards.indexOf(card);
@@ -258,6 +261,39 @@ function showCard(msg) {
     placeCards();
   });
   card.once("show", () => { placeCards(); card.focus(); });
+  return card;
+}
+
+function showCard(msg) {
+  const card = createCardWindow([`--msg=${msg.id}`]);
+  card.webContents.on("did-finish-load", () => {
+    const row = store.snapshot("all", muted).messages.find((m) => m.id === msg.id);
+    card.webContents.send("card-data", row);
+  });
+  return card;
+}
+
+/** A new-SMS card for a phone-book contact (or a raw number), reusing the reply card. */
+function openCompose(key) {
+  const raw = String(key || "").trim();
+  const contact = store.getContact(raw) || store.findContact(raw);
+  const number = (contact && contact.number)
+    || (/^[+\d][\d\s().-]*$/.test(raw) ? raw : "");
+  if (!number) {
+    console.log(`sms compose skipped: no number for ${raw || "(empty)"}`);
+    return null;
+  }
+  const card = createCardWindow([]);
+  card.composeTo = number;
+  card.composeName = (contact && contact.name) || number;
+  card.webContents.on("did-finish-load", () => {
+    card.webContents.send("card-data", {
+      compose: true,
+      sender: card.composeName,
+      number,
+      avatar: contact && contact.avatar ? contact.avatar : null,
+    });
+  });
   return card;
 }
 
@@ -281,6 +317,11 @@ function buildTray(icon) {
     {
       id: "dark", label: "Dark mode", type: "checkbox", checked: darkMode,
       click: (item) => setDarkMode(item.checked, "tray menu"),
+    },
+    {
+      // the entry starts it with the desktop session, in the tray and never in the way
+      id: "autostart", label: "Start at login", type: "checkbox", checked: startAtLogin,
+      click: (item) => setStartAtLogin(item.checked, "tray menu"),
     },
     { type: "separator" },
     { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
@@ -327,8 +368,20 @@ function setDarkMode(value, why = "command") {
   afterChange();
 }
 
-// ---------------------------------------------------------------- shortcuts
+function setStartAtLogin(value, why = "command") {
+  // the .desktop file is the state, so the answer comes back from it rather than from `value`:
+  // a file that could not be written must not leave a checked box behind
+  try {
+    startAtLogin = autostart.setEnabled(!!value);
+  } catch (e) {
+    startAtLogin = autostart.isEnabled();
+    console.error(`autostart entry not ${value ? "written" : "removed"}: ${e.message}`);
+  }
+  console.log(`start at login ${startAtLogin ? "on" : "off"} (${why}): ${autostart.entryPath()}`);
+  refreshTray();
+}
 
+// ---------------------------------------------------------------- shortcuts
 let toggleProblem = null;
 let captureHeld = false;
 
@@ -385,11 +438,10 @@ function requestCall(idOrNumber) {
   const msg = Number.isFinite(numeric) && String(numeric) === String(idOrNumber)
     ? store.get(numeric) : null;
   let target = msg ? msg.sender : String(idOrNumber);
-  // a name is not dialable: look the number up in the phone book
-  if (!/^[+\d][\d\s().-]*$/.test(target)) {
-    const contact = store.findContact(target);
-    if (contact && contact.number) target = contact.number;
-  }
+  // a name or a contact key is not dialable: resolve it to the phone book's own number
+  // (the key is digits only, so dialling it raw would lose the country-code "+")
+  const contact = store.findContact(target);
+  if (contact && contact.number) target = contact.number;
   if (!bridgeConnected) {
     console.log(`call-out to ${target} requested, but no phone is connected`);
     return { ok: false, error: "no phone connected", target };
@@ -504,6 +556,13 @@ function handleCommand(cmd) {
                messages: store.messages.length, shortcut: toggleAccel };
     case "shortcut":
       return { ok: setToggleAccel(cmd.value, "socket"), shortcut: toggleAccel };
+    case "autostart":
+      if (cmd.enabled === undefined || cmd.enabled === null) {
+        startAtLogin = autostart.isEnabled();
+        return { ok: true, enabled: startAtLogin, path: autostart.entryPath() };
+      }
+      setStartAtLogin(cmd.enabled, "socket");
+      return { ok: true, enabled: startAtLogin, path: autostart.entryPath() };
     default:
       return { ok: false, error: `unknown command ${cmd.cmd}` };
   }
@@ -535,6 +594,7 @@ ipcMain.on("action", (e, msg) => {
     }
     case "callOut": requestCall(msg.id); break;
     case "callSender": requestCall(msg.sender); break;
+    case "composeSender": openCompose(msg.sender); break;
     case "shortcut": setToggleAccel(msg.value, "settings"); break;
     case "captureStart": holdShortcuts(true); break;
     case "captureEnd": holdShortcuts(false); break;
@@ -582,6 +642,16 @@ ipcMain.on("card-action", (e, msg) => {
     clipboard.writeText(msg.code);
     markRead(msg.id, "copy from card");
   } else if (msg.action === "sent") {
+    if (card.composeTo) {
+      if (!bridgeConnected) {
+        console.log(`sms to ${card.composeName} dropped: no phone connected`);
+        return;
+      }
+      bridge.send({ t: "send-sms", to: card.composeTo, text: msg.text });
+      console.log(`sms -> ${card.composeName} <${card.composeTo}>: ${JSON.stringify(msg.text)}`);
+      card.close();
+      return;
+    }
     const m = store.get(msg.id);
     if (!m) return;
     if (!bridgeConnected) {
@@ -604,11 +674,24 @@ ipcMain.on("card-action", (e, msg) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => showInbox());
+  app.on("second-instance", (e, argv) => {
+    // an autostart launch is not a request to see the inbox: a session that starts the
+    // entry while the app is already up changes nothing on screen
+    if (argv.includes("--hidden")) return;
+    showInbox();
+  });
   app.whenReady().then(async () => {
     store = new Store(openDb(path.join(app.getPath("userData"), "droidleash.db")));
     muted = store.setting("muted", "0") === "1";
     darkMode = store.setting("dark_mode", "0") === "1";
+    startAtLogin = autostart.isEnabled();
+    if (startAtLogin && !autostart.pointsAt()) {
+      // the checkout moved (this one was renamed): an entry naming the old path starts nothing
+      startAtLogin = autostart.setEnabled(true);
+      console.log(`autostart entry repointed at ${autostart.runScript()}`);
+    }
+    console.log(`start at login: ${startAtLogin ? "on" : "off"} (${autostart.entryPath()})`);
+    if (HIDDEN_START) console.log("started hidden: the inbox stays in the tray");
     console.log(`db: ${store.messages.length} messages, ${store.unreadCount} unread, muted=${muted}, dark=${darkMode}`);
     let port = Number(store.setting("bridge_port", "8787"));
     let token = store.setting("bridge_token", null);
@@ -664,6 +747,8 @@ if (!app.requestSingleInstanceLock()) {
     // polling keeps the app in step without waiting for a reconnect
     setInterval(() => { if (bridgeConnected) bridge.requestMissedCalls(); }, MISSED_SYNC_MS);
     console.log("ready");
+    // a launch from the application menu opens the inbox; only --hidden stays in the tray
+    if (!HIDDEN_START) showInbox();
   });
   app.on("window-all-closed", (e) => e.preventDefault());
   app.on("before-quit", () => { app.isQuitting = true; });

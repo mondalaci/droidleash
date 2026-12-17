@@ -20,7 +20,8 @@ const [cmd, ...args] = process.argv.slice(2);
 
 (async () => {
   const usage = "usage: droidleash send <sender> <text> | call <sender> | missed-read <call_id…> | " +
-                "open | toggle | mark-all-read | mute | unmute | dark | light | status | shortcut [accelerator]";
+                "open | toggle | mark-all-read | mute | unmute | dark | light | status | shortcut [accelerator] | " +
+                "autostart [on|off]";
   let out;
   try {
     switch (cmd) {
@@ -36,6 +37,11 @@ const [cmd, ...args] = process.argv.slice(2);
       case "light": out = await call({ cmd: "set-dark", dark: false }); break;
       case "status": out = await call({ cmd: "status" }); break;
       case "shortcut": out = await call({ cmd: "shortcut", value: args[0] || "" }); break;
+      case "autostart": {
+        const on = args[0] === "on" ? true : args[0] === "off" ? false : null;
+        out = await call({ cmd: "autostart", enabled: on });
+        break;
+      }
       case "size": out = await call({ cmd: "size" }); break;
       case "clear": out = await call({ cmd: "clear" }); break;
       case "reply": out = await call({ cmd: "reply", id: args[0], text: args.slice(1).join(" ") }); break;

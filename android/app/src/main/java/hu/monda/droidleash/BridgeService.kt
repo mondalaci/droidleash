@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -43,6 +45,7 @@ class BridgeService : Service() {
 
     companion object {
         const val ACTION_START = "hu.monda.droidleash.START"
+        const val ACTION_RECONNECT = "hu.monda.droidleash.RECONNECT"
         const val ACTION_STOP = "hu.monda.droidleash.STOP"
         const val ACTION_SMS = "hu.monda.droidleash.SMS"
         const val ACTION_MISSED = "hu.monda.droidleash.MISSED"
@@ -60,6 +63,12 @@ class BridgeService : Service() {
             ContextCompat.startForegroundService(context, intent)
         }
 
+        /** Drop the current socket and try again now, even if the address or token changed. */
+        fun reconnect(context: Context) {
+            val intent = Intent(context, BridgeService::class.java).setAction(ACTION_RECONNECT)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
         fun stop(context: Context) {
             context.startService(Intent(context, BridgeService::class.java).setAction(ACTION_STOP))
         }
@@ -71,10 +80,16 @@ class BridgeService : Service() {
     private var client: OkHttpClient = OkHttpClient()
     private val pending = ArrayDeque<String>()
 
-    private var socket: WebSocket? = null
-    private var connected = false
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var connected = false
     private var backoff = 1000L
     private var stopping = false
+    private var reconnectScheduled = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val reconnectTask = Runnable {
+        reconnectScheduled = false
+        if (!stopping && socket == null) connect()
+    }
 
     // call state
     private var ringing = false
@@ -89,12 +104,15 @@ class BridgeService : Service() {
         startForeground(1, notification("starting"))
         if (prefs.configured()) connect()
         registerCallListener()
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopping = true
+                handler.removeCallbacks(reconnectTask)
+                reconnectScheduled = false
                 socket?.close(1000, "stopped")
                 socket = null
                 connected = false
@@ -115,6 +133,9 @@ class BridgeService : Service() {
                     .put("ts", System.currentTimeMillis()))
             }
             ACTION_START -> if (socket == null && !stopping) connect()
+            // Save & connect: drop whatever stale socket we still hold and try immediately
+            // rather than sitting out a long backoff, with the new address/token loaded
+            ACTION_RECONNECT -> reconnectNow()
         }
         return START_STICKY
     }
@@ -148,16 +169,30 @@ class BridgeService : Service() {
         return OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     }
 
+    private fun reconnectNow() {
+        if (stopping || !prefs.configured()) return
+        handler.removeCallbacks(reconnectTask)
+        reconnectScheduled = false
+        backoff = 1000L
+        val old = socket
+        socket = null
+        connected = false
+        old?.close(1000, "reconnecting")
+        connect()
+    }
+
     private fun connect() {
         if (stopping || !prefs.configured()) return
+        if (socket != null) return
         client = lanClient()
         val url = "ws://${prefs.host}:${prefs.port}/"
         status = "connecting to ${prefs.host}:${prefs.port}"
         Log.i(TAG, "connecting to $url")
         updateNotification()
         val request = Request.Builder().url(url).build()
-        socket = client.newWebSocket(request, object : WebSocketListener() {
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (socket !== webSocket) { webSocket.cancel(); return }
                 Log.i(TAG, "socket open")
                 webSocket.send(JSONObject()
                     .put("t", "hello")
@@ -168,32 +203,72 @@ class BridgeService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (socket !== webSocket) return
                 handleMessage(text)
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (socket !== webSocket) return
                 Log.w(TAG, "socket failed: ${t.message}", t)
                 connected = false
+                socket = null
                 status = "offline: ${t.message ?: t::class.java.simpleName}"
                 updateNotification()
                 scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (socket !== webSocket) return
                 connected = false
+                socket = null
                 status = if (stopping) "stopped" else "closed: $reason"
                 updateNotification()
                 if (!stopping) scheduleReconnect()
             }
         })
+        socket = ws
     }
 
     private fun scheduleReconnect() {
-        socket = null
-        if (stopping) return
+        if (stopping || reconnectScheduled) return
         val delay = backoff
-        backoff = (backoff * 2).coerceAtMost(30_000L)
-        handler.postDelayed({ if (!stopping && socket == null) connect() }, delay)
+        backoff = (backoff * 2).coerceAtMost(5_000L)
+        reconnectScheduled = true
+        handler.postDelayed(reconnectTask, delay)
+    }
+
+    /** A Wi-Fi network came back: no reason to wait out the retry timer. */
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                Log.i(TAG, "LAN network available: $network")
+                if (!connected) reconnectNow()
+            }
+
+            override fun onLost(network: Network) {
+                Log.i(TAG, "LAN network lost: $network")
+                if (!connected) return
+                // mark offline before cancelling so a returning network reconnects at once
+                connected = false
+                socket?.cancel()
+            }
+        }
+        try {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build(),
+                cb
+            )
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "network callback not registered: ${e.message}")
+        }
     }
 
     private fun handleMessage(text: String) {
@@ -203,6 +278,8 @@ class BridgeService : Service() {
                 Log.i(TAG, "authenticated")
                 connected = true
                 backoff = 1000L
+                handler.removeCallbacks(reconnectTask)
+                reconnectScheduled = false
                 status = "connected to ${prefs.host}:${prefs.port}"
                 updateNotification()
                 flushPending()
@@ -234,7 +311,8 @@ class BridgeService : Service() {
         } else {
             if (pending.size > 100) pending.removeFirst()
             pending.addLast(text)
-            scheduleReconnect()
+            // a connect attempt already in flight will either authenticate or schedule its own retry
+            if (socket == null) scheduleReconnect()
         }
     }
 
@@ -527,6 +605,15 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        handler.removeCallbacksAndMessages(null)
+        networkCallback?.let { cb ->
+            try {
+                getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+            } catch (e: Exception) {
+                Log.w(TAG, "network callback not unregistered: ${e.message}")
+            }
+        }
+        networkCallback = null
         socket?.close(1000, "destroyed")
         socket = null
         status = "stopped"

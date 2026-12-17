@@ -40,6 +40,7 @@ html, body {
 .sender { color: #f2f2f2; font-weight: 700; font-size: 13.5px; }
 
 .msg { margin: 9px 0 10px; color: #d6d6da; font-size: 13px; line-height: 1.42; }
+.msg.compose-to { margin: 4px 0 10px; color: #8b8b94; font-size: 12px; }
 
 /* ---------- reply ---------- */
 textarea {

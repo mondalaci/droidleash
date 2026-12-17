@@ -8,7 +8,7 @@ let sheetOpen = false;
 let capturing = false;
 let drag = null;        // { key, source, el, x0, y0, active, ghost, person }
 let lastDragEnd = 0;
-let altHeld = false;    // Alt is down: the strip is showing its digits
+let modHeld = "";       // "ctrl" shows the call icon, "alt" shows the SMS icon
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -18,6 +18,7 @@ const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g,
 const digitsOf = (s) => String(s || "").replace(/\D/g, "");
 
 const PHONE = `<svg viewBox="0 0 24 24"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.2.2 2.4.6 3.6.1.4 0 .8-.2 1l-2.3 2.2z"/></svg>`;
+const SMS = `<svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>`;
 
 function render() {
   document.documentElement.dataset.theme = state.darkMode ? "dark" : "light";
@@ -75,11 +76,17 @@ function renderMessages() {
   }
   list.innerHTML = state.messages.map((m) => {
     const call = m.kind === "missed-call";
-    const avatar = m.avatar ? `<img class="avatar" src="file://${m.avatar}">` : "";
+    const avatarTitle = m.number || m.sender;
+    const avatar = m.avatar ? `<img class="avatar" src="file://${m.avatar}" title="${esc(avatarTitle)}" alt="">` : "";
     const code = m.code ? `<button class="code" data-copy="${m.id}">${esc(m.code)}</button>` : "";
+    const off = state.bridge ? "" : "disabled";
     const callBtn = `<button class="call" data-call="${m.id}" title="Call ${esc(m.sender)}"
-      ${state.bridge ? "" : "disabled"}>
+      ${off}>
       ${PHONE}
+    </button>`;
+    const smsBtn = `<button class="sms-act" data-sms="${esc(m.number || m.sender)}"
+      title="Text ${esc(m.sender)}" ${off}>
+      ${SMS}
     </button>`;
     return `<div class="row${m.unread ? " unread" : ""}" data-id="${m.id}">
       <div class="time">${m.time}</div>
@@ -90,6 +97,7 @@ function renderMessages() {
       </div>
       ${code}
       ${callBtn}
+      ${smsBtn}
     </div>`;
   }).join("");
 
@@ -100,6 +108,12 @@ function renderMessages() {
     el.onclick = (ev) => {
       ev.stopPropagation();
       window.sms.act({ action: "callOut", id: Number(el.dataset.call) });
+    };
+  });
+  list.querySelectorAll(".sms-act").forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      window.sms.act({ action: "composeSender", sender: el.dataset.sms });
     };
   });
   list.querySelectorAll(".code").forEach((el) => {
@@ -136,14 +150,19 @@ const face = (p) => p.avatar
 // ---------------------------------------------------------------- quick call strip
 
 function personEl(p, index) {
-  const el = document.createElement("button");
+  const el = document.createElement("div");
   el.className = "qc" + (state.bridge ? "" : " off");
   el.dataset.key = p.key;
-  el.title = state.bridge ? `Call ${p.name}` : `${p.name} — no phone connected`;
-  // Alt numbers the strip from the left; 0 is the tenth person, and no one after that
+  const label = p.number ? `${p.name} — ${p.number}` : p.name;
+  el.title = state.bridge ? label : `${label} — no phone connected`;
+  // the pill is always there: 1 through 9 from the left, 0 for the tenth
   const num = index == null || index > 9
     ? "" : `<span class="qc-num">${index === 9 ? 0 : index + 1}</span>`;
-  el.innerHTML = `<span class="qc-face">${num}${face(p)}<span class="qc-badge">${PHONE}</span></span>` +
+  const off = state.bridge ? "" : "disabled";
+  el.innerHTML = `<span class="qc-face">${num}${face(p)}` +
+    `<button class="qc-act qc-call" data-act="call" title="Call ${esc(label)}" ${off}>${PHONE}</button>` +
+    `<button class="qc-act qc-sms" data-act="sms" title="Text ${esc(label)}" ${off}>${SMS}</button>` +
+    `</span>` +
     `<span class="qc-name">${esc(p.name)}</span>`;
   return el;
 }
@@ -169,12 +188,13 @@ function renderStrip() {
 /** The strip index a digit addresses: 1–9 are the first nine, 0 is the tenth. */
 const digitIndex = (key) => (/^[0-9]$/.test(key) ? (key === "0" ? 9 : key.charCodeAt(0) - 49) : -1);
 
-/** Alt down shows every contact's digit; letting go of it hides them again. */
-function showNumbers(on) {
-  on = !!on;
-  if (on === altHeld) return;
-  altHeld = on;
-  document.body.classList.toggle("alt", on);
+/** A held modifier shows its matching action icon on every avatar. */
+function showModifier(mode) {
+  mode = mode === "alt" || mode === "ctrl" ? mode : "";
+  if (mode === modHeld) return;
+  modHeld = mode;
+  document.body.classList.toggle("alt", mode === "alt");
+  document.body.classList.toggle("ctrl", mode === "ctrl");
 }
 
 function personByKey(key) {
@@ -276,20 +296,19 @@ function renderBook() {
     || norm(c.name).includes(nq)
     || (nd.length > 1 && digitsOf(c.number).includes(nd)));
 
+  const off = state.bridge ? "" : "disabled";
   list.innerHTML = rows.length ? rows.map((c) => `
     <div class="book-row${pinned.has(c.key) ? " pinned" : ""}" data-key="${esc(c.key)}">
-      <span class="book-face">${face(c)}</span>
+      <span class="book-face" title="${esc(c.number || c.name)}">${face(c)}</span>
       <span class="book-who">
         <span class="book-name">${esc(c.name)}</span>
         <span class="book-num">${esc(c.number)}</span>
       </span>
-      <span class="book-mark">${pinned.has(c.key) ? "&#10003;" : "+"}</span>
+      <span class="book-acts">
+        <button class="call" data-book-call="${esc(c.key)}" title="Call ${esc(c.name)}" ${off}>${PHONE}</button>
+        <button class="sms-act" data-book-sms="${esc(c.key)}" title="Text ${esc(c.name)}" ${off}>${SMS}</button>
+      </span>
     </div>`).join("") : `<div class="book-empty">Nothing matches “${esc(q)}”.</div>`;
-}
-
-function togglePin(key) {
-  const pinned = (state.contacts || []).some((c) => c.key === key);
-  window.sms.act({ action: pinned ? "unpin" : "pin", key });
 }
 
 // ---------------------------------------------------------------- settings
@@ -327,7 +346,7 @@ const NOTE_IDLE = "Click the shortcut, then press the combination. Escape cancel
 
 function armCapture() {
   capturing = true;
-  showNumbers(false);            // Alt is a modifier too; no digits while a combination is being read
+  showModifier("");              // modifiers are captured too; no icons while a combination is read
   // let go of the global grabs: the current combination must reach us, not toggle the window
   window.sms.act({ action: "captureStart" });
   const el = $("accel");
@@ -496,27 +515,52 @@ function endDrag(ev) {
 // ---------------------------------------------------------------- wiring
 
 $("qc-row").addEventListener("pointerdown", (ev) => {
+  if (ev.target.closest(".qc-act")) return;   // action icons are clicks, not drags
   const el = ev.target.closest(".qc");
   if (!el) return;
   beginDrag(ev, el.dataset.key, "strip", el);
 });
 
 $("qc-row").addEventListener("click", (ev) => {
-  const el = ev.target.closest(".qc");
-  if (!el || Date.now() - lastDragEnd < 250) return;
-  window.sms.act({ action: "callSender", sender: el.dataset.key });
+  const act = ev.target.closest(".qc-act");
+  if (!act || Date.now() - lastDragEnd < 250) return;
+  const el = act.closest(".qc");
+  if (!el || !state.bridge) return;
+  if (act.dataset.act === "sms") {
+    window.sms.act({ action: "composeSender", sender: el.dataset.key });
+  } else {
+    window.sms.act({ action: "callSender", sender: el.dataset.key });
+  }
 });
 
 $("book-list").addEventListener("pointerdown", (ev) => {
+  if (ev.target.closest("button")) return;   // row action icons are clicks, not drags
   const el = ev.target.closest(".book-row");
   if (!el) return;
   beginDrag(ev, el.dataset.key, "book", el);
 });
 
 $("book-list").addEventListener("click", (ev) => {
+  const action = ev.target.closest("[data-book-call], [data-book-sms]");
+  if (action) {
+    ev.stopPropagation();
+    if (!state.bridge) return;
+    if (action.dataset.bookCall) {
+      window.sms.act({ action: "callSender", sender: action.dataset.bookCall });
+    } else {
+      window.sms.act({ action: "composeSender", sender: action.dataset.bookSms });
+    }
+    return;
+  }
   const el = ev.target.closest(".book-row");
   if (!el || Date.now() - lastDragEnd < 250) return;
-  togglePin(el.dataset.key);
+  if (ev.ctrlKey) {
+    if (!state.bridge) { setStatus("failed", "No phone to send SMS from", 3500); return; }
+    window.sms.act({ action: "composeSender", sender: el.dataset.key });
+    return;
+  }
+  if (!state.bridge) { setStatus("failed", "No phone to call from", 3500); return; }
+  window.sms.act({ action: "callSender", sender: el.dataset.key });
 });
 
 $("book-sync").onclick = () => {
@@ -561,16 +605,22 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  // Alt numbers the strip from the left, and Alt+<digit> dials the person under it
+  // Ctrl+<digit> calls the person under the pill, Alt+<digit> texts them
   const altAlone = e.altKey && !e.ctrlKey && !e.metaKey;
-  showNumbers(altAlone);
-  if (altAlone && !e.shiftKey) {
+  const ctrlAlone = e.ctrlKey && !e.altKey && !e.metaKey;
+  showModifier(altAlone ? "alt" : ctrlAlone ? "ctrl" : "");
+  if ((altAlone || ctrlAlone) && !e.shiftKey) {
     const i = digitIndex(e.key);
     const p = i >= 0 ? (state.contacts || [])[i] : null;
     if (p) {
       e.preventDefault();
-      if (state.bridge) window.sms.act({ action: "callSender", sender: p.key });
-      else setStatus("failed", "No phone to call from", 3500);
+      if (ctrlAlone) {
+        if (state.bridge) window.sms.act({ action: "callSender", sender: p.key });
+        else setStatus("failed", "No phone to call from", 3500);
+      } else {
+        if (state.bridge) window.sms.act({ action: "composeSender", sender: p.key });
+        else setStatus("failed", "No phone to send SMS from", 3500);
+      }
       return;
     }
   }
@@ -589,9 +639,13 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "a") { window.sms.act({ action: "markAllRead" }); e.preventDefault(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "m") { window.sms.act({ action: "mute", muted: !state.muted }); e.preventDefault(); }
 });
-// letting go of Alt (or of the window) takes the digits away
-document.addEventListener("keyup", (e) => { if (!e.altKey) showNumbers(false); });
-window.addEventListener("blur", () => showNumbers(false));
+// letting go of the modifier (or of the window) takes the icon away again
+document.addEventListener("keyup", (e) => {
+  const alt = e.altKey && !e.ctrlKey && !e.metaKey;
+  const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
+  showModifier(alt ? "alt" : ctrl ? "ctrl" : "");
+});
+window.addEventListener("blur", () => showModifier(""));
 
 // size the window to its content, capped
 function fit() {

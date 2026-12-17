@@ -96,6 +96,24 @@ test("a message row borrows the phone-book photo by name or number", () => {
   db.close();
 });
 
+test("message rows show the phone-book name for a known number, with the number for tooltips", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.syncContacts([
+    { key: "36301704542", name: "András", number: "+36 30 170 4542", photo: "/andras.jpg" },
+  ]);
+  store.add({ sender: "+36301704542", text: "", kind: "missed-call", ts: 1000, callId: 1 });
+  store.add({ sender: "+36309999999", text: "", kind: "missed-call", ts: 2000, callId: 2 });
+
+  const rows = store.snapshot("all").messages;
+  assert.strictEqual(rows[0].sender, "+36309999999");
+  assert.strictEqual(rows[0].number, "+36309999999");
+  assert.strictEqual(rows[1].sender, "András");
+  assert.strictEqual(rows[1].number, "+36 30 170 4542");
+  assert.strictEqual(rows[1].avatar, "/andras.jpg");
+  db.close();
+});
+
 test("missed calls keep the phone's timestamp and dedupe by call log id", () => {
   const { file, db } = tempDb();
   const store = new Store(db);

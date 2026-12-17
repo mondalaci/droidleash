@@ -25,7 +25,12 @@ window.sms.onData((m) => {
     $("avatar").style.display = "";
   }
   $("sender").textContent = m.sender;
-  $("msg").textContent = m.text;
+  $("msg").textContent = m.compose ? m.number : m.text;
+  if (m.compose) {
+    $("msg").classList.add("compose-to");
+    $("reply").placeholder = "Message…";
+    hint("hold Send or Ctrl+Enter  ·  Esc closes");
+  }
   if (m.code) {
     $("code").textContent = m.code;
     $("code").style.display = "";

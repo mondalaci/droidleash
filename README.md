@@ -17,22 +17,27 @@ deliberate: the desktop app is finished and testable before the bridge exists.
 - **Token extraction** that refuses the near-misses: forint amounts, phone numbers, postal
   codes, and bank names like "OTP".
 - **An inbox window** — unread by default, toggle to all, `Ctrl+A` or the global
-  `Ctrl+Alt+R` to mark everything read, per-row copy and call.
+  `Ctrl+Alt+R` to mark everything read, per-row copy, call and SMS.
 - **A phone book** of its own, the third tab next to Unread and All: every contact from the
   phone, searchable as you type and ignoring accents (`meszaros` finds `Mészáros`, a few digits
-  find the number). Each row pins or unpins a person with a click, and rows can be dragged up
-  into the quick-call strip — the strip is a drop target in every view, whether or not a phone
-  is connected.
+  find the number). Every row has call and SMS icons; clicking the row calls, `Ctrl+click` texts, and dragging a row into the quick-call strip
+  pins them — the strip is a drop target in every view, whether or not a phone is connected,
+  and dropping a pinned person on the bin removes them again.
 - **A quick-call strip** under the titlebar: contacts are dragged in from the phone book, dragged
   to reorder, and dropped on the bin that opens at the end of the strip while dragging to remove
   them. There is no `+` tile — the **Book** tab is the way in, and an empty strip says so.
   Avatars are the real contact photos, cached beside the database so they survive the phone
   going away.
-- **Holding `Alt` numbers the strip** from the left, 1 through 9 and 0 for the tenth; press
-  `Alt` with one of those digits and the person under it is dialled. Nothing is registered
-  globally, so the digits only exist while the inbox has the keyboard.
+- **Every strip entry calls and texts.** Avatars always carry their digit pill from the
+  left, 1 through 9 and 0 for the tenth. Hovering one reveals the call icon on the left and
+  the SMS icon on the right; clicking an icon places the call or opens a new-SMS card, while
+  clicking the avatar itself does nothing. Holding `Ctrl` shows the call icon on every avatar
+  and `Ctrl` with a digit dials the person under it; holding `Alt` shows the SMS icon and
+  `Alt` with a digit texts them. Nothing is registered globally, so the shortcuts only exist
+  while the inbox has the keyboard.
 - **Message rows borrow those photos too**, matched by contact name or by the last nine digits
-  of the number.
+  of the number — and show the phone-book name instead of a bare number. Avatars across the
+  strip, phone book and list show the contact's number in their tooltip.
 - **The bridge says what it is doing** where the strip ends: a pulsing dot and *Waiting for
   phone* while nothing is connected, an indeterminate bar while a phone-book sync is in flight,
   then *Synced 42 contacts* or *No answer from the phone*. Nothing is dimmed to mean "no phone" —
@@ -43,6 +48,11 @@ deliberate: the desktop app is finished and testable before the bridge exists.
   combination. It is registered globally and remembered across restarts; Backspace clears it.
 - **A tray icon** that is always an SMS/phone glyph, with a red count badge, and a dimmed,
   slashed variant while muted.
+- **It comes up with the session, in the tray.** The entry in `~/.config/autostart` launches
+  the app with `--hidden`, so a login never raises the inbox — and a launch that finds an
+  instance already running leaves its window exactly where it is. Toggle it from the tray
+  menu, or from the CLI; the `.desktop` file is the state, so Cinnamon's own Startup
+  Applications panel and the checkbox cannot disagree.
 - **Missed calls** appear in the inbox and count toward the badge, but never pop a card. The
   phone syncs them from its call log on connect, after the desktop resumes and every few
   minutes, so calls that arrive while the PC is asleep still show up — and one stops counting
@@ -68,6 +78,7 @@ node cli.js missed-read 384 383    # the phone acknowledged these call-log entri
 node cli.js open | toggle | mark-all-read | mute | unmute | dark | light | status
 node cli.js call-out "Anna"        # needs the phone bridge; reports "no phone connected"
 node cli.js shortcut "Control+Alt+S"   # rebind show/hide; "" turns it off
+node cli.js autostart on           # start with the session, hidden; "off" removes the entry
 ```
 
 ## Tests
@@ -188,7 +199,6 @@ Four things worth knowing, all learned the hard way:
 
 - Android bridge: SMS in, SMS out, missed calls, call initiation — **LAN only** by design, no
   cloud relay, no third-party account.
-- Autostart entry.
 
 ## Why the app looks like it does
 

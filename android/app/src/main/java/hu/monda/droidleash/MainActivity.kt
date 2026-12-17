@@ -88,7 +88,7 @@ class MainActivity : android.app.Activity() {
             prefs.host = host.text.toString()
             prefs.port = port.text.toString().toIntOrNull() ?: 8787
             prefs.token = token.text.toString()
-            startBridge()
+            startBridge(force = true)
         }, rowParams())
 
         root.addView(button("Stop") { BridgeService.stop(this) }, rowParams())
@@ -111,6 +111,8 @@ class MainActivity : android.app.Activity() {
     override fun onResume() {
         super.onResume()
         tick()
+        // returning to the app also nudges a stalled connection to retry at once
+        if (prefs.configured()) startBridge()
         // the permission dialogs only appear with the app in front, so ask on the way in
         if (!asked) {
             asked = true
@@ -134,12 +136,12 @@ class MainActivity : android.app.Activity() {
         handler.postDelayed({ tick() }, 1000)
     }
 
-    private fun startBridge() {
+    private fun startBridge(force: Boolean = false) {
         if (!prefs.configured()) {
             status.text = "host and token are required"
             return
         }
-        BridgeService.start(this)
+        if (force) BridgeService.reconnect(this) else BridgeService.start(this)
     }
 
     private fun askPermissions() {
