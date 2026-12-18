@@ -1,6 +1,7 @@
 package hu.monda.droidleash
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -93,12 +94,14 @@ class MainActivity : android.app.Activity() {
 
         root.addView(button("Stop") { BridgeService.stop(this) }, rowParams())
         root.addView(button("Grant permissions") { askPermissions() }, rowParams())
+        root.addView(button("Allow notification access") { openNotificationAccess() }, rowParams())
         root.addView(button("Allow background operation") { askBatteryExemption() }, rowParams())
 
         val note = TextView(this).apply {
             textSize = 12f
             text = "Desktop must be reachable on this network. " +
-                "The phone keeps a WebSocket open and forwards SMS as they arrive."
+                "The phone keeps a WebSocket open and forwards SMS as they arrive. " +
+                "Notification access lets it skip SMS that the phone's SMS app blocks as spam."
         }
         root.addView(note, rowParams())
 
@@ -132,6 +135,9 @@ class MainActivity : android.app.Activity() {
         status.text = buildString {
             append(BridgeService.status)
             if (missing.isNotEmpty()) append("\nmissing permissions: ${missing.size}")
+            if (!SmsNotifyListener.isAccessGranted(this@MainActivity)) {
+                append("\nnotification access missing — blocked spam will be forwarded")
+            }
         }
         handler.postDelayed({ tick() }, 1000)
     }
@@ -151,6 +157,21 @@ class MainActivity : android.app.Activity() {
         if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
         }
+    }
+
+    private fun openNotificationAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(
+                    Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    ComponentName(this, SmsNotifyListener::class.java).flattenToString(),
+                )
+            if (detail.resolveActivity(packageManager) != null) {
+                startActivity(detail)
+                return
+            }
+        }
+        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     }
 
     private fun askBatteryExemption() {

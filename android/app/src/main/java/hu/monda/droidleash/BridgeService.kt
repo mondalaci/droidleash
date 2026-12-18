@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,6 +24,8 @@ import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.util.Log
 import android.provider.CallLog
+import android.provider.Telephony
+import android.service.notification.NotificationListenerService
 import android.telephony.PhoneStateListener
 import android.telephony.SmsManager
 import android.telephony.TelephonyCallback
@@ -59,9 +62,18 @@ class BridgeService : Service() {
         private const val HEARTBEAT_MS = 20_000L
         private const val STALE_AFTER_MS = 55_000L
         private const val CONNECT_STALL_MS = 20_000L
+        private const val SMS_NOTIFY_WAIT_MS = 6_000L
 
         @Volatile var status: String = "stopped"
             private set
+
+        @Volatile private var instance: BridgeService? = null
+
+        /** Called by [SmsNotifyListener] when the default SMS app posts a notification. */
+        fun onSmsNotification(pkg: String, texts: List<String>) {
+            val svc = instance ?: return
+            svc.onMain { svc.handleSmsNotification(pkg, texts) }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, BridgeService::class.java).setAction(ACTION_START)
@@ -84,6 +96,14 @@ class BridgeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var client: OkHttpClient = OkHttpClient()
     private val pending = ArrayDeque<String>()
+    private val pendingSms = mutableListOf<PendingSms>()
+
+    private data class PendingSms(
+        val sender: String,
+        val text: String,
+        val ts: Long,
+        var timeout: Runnable? = null,
+    )
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var connected = false
@@ -161,6 +181,7 @@ class BridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         prefs = Prefs(this)
         createChannel()
         startForeground(1, notification("starting"))
@@ -188,8 +209,7 @@ class BridgeService : Service() {
             ACTION_SMS -> {
                 val sender = intent.getStringExtra(EXTRA_SENDER) ?: return START_STICKY
                 val text = intent.getStringExtra(EXTRA_TEXT) ?: ""
-                emit(JSONObject().put("t", "sms").put("sender", sender).put("text", text)
-                    .put("ts", System.currentTimeMillis()))
+                onSmsArrived(sender, text)
             }
             ACTION_MISSED -> {
                 val sender = intent.getStringExtra(EXTRA_SENDER) ?: "unknown"
@@ -409,6 +429,61 @@ class BridgeService : Service() {
             }
             "pong" -> {}
         }
+    }
+
+    // ---------------------------------------------------------------- incoming SMS
+
+    /**
+     * The raw SMS_RECEIVED broadcast reaches us even for messages the phone's SMS app
+     * files away as spam. Wait briefly for the SMS app's notification before forwarding:
+     * a message that is shown gets forwarded at once, one that is never shown is dropped.
+     */
+    private fun onSmsArrived(sender: String, text: String) {
+        val now = System.currentTimeMillis()
+        if (!SmsNotifyListener.isAccessGranted(this)) {
+            emitSms(sender, text, now)
+            return
+        }
+        val smsPkg = Telephony.Sms.getDefaultSmsPackage(this)
+        if (smsPkg == null) {
+            emitSms(sender, text, now)
+            return
+        }
+        if (!SmsNotifyListener.connected) {
+            NotificationListenerService.requestRebind(
+                ComponentName(this, SmsNotifyListener::class.java))
+        }
+        // a notification can win the race against this broadcast
+        for (texts in SmsNotifyListener.recentFor(smsPkg, now - 3_000L)) {
+            if (SmsNotifyListener.matches(texts, sender, text)) {
+                emitSms(sender, text, now)
+                return
+            }
+        }
+        val entry = PendingSms(sender, text, now)
+        val timeout = Runnable {
+            if (pendingSms.remove(entry)) {
+                Log.i(TAG, "SMS from $sender not shown by SMS app; dropping as blocked/spam")
+            }
+        }
+        entry.timeout = timeout
+        pendingSms.add(entry)
+        handler.postDelayed(timeout, SMS_NOTIFY_WAIT_MS)
+    }
+
+    private fun handleSmsNotification(pkg: String, texts: List<String>) {
+        val smsPkg = Telephony.Sms.getDefaultSmsPackage(this) ?: return
+        if (pkg != smsPkg) return
+        for (entry in pendingSms.toList()) {
+            if (!SmsNotifyListener.matches(texts, entry.sender, entry.text)) continue
+            if (!pendingSms.remove(entry)) continue
+            entry.timeout?.let { handler.removeCallbacks(it) }
+            emitSms(entry.sender, entry.text, entry.ts)
+        }
+    }
+
+    private fun emitSms(sender: String, text: String, ts: Long) {
+        emit(JSONObject().put("t", "sms").put("sender", sender).put("text", text).put("ts", ts))
     }
 
     private fun emit(payload: JSONObject) {
@@ -731,6 +806,8 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        if (instance === this) instance = null
+        pendingSms.clear()
         handler.removeCallbacksAndMessages(null)
         networkCallback?.let { cb ->
             try {

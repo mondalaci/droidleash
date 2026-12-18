@@ -167,6 +167,13 @@ What it needs and why:
 | `CALL_PHONE` | placing a call when the desktop asks |
 | `READ_CONTACTS` | the phone book behind the quick-call strip, photos included |
 | `ACCESS_LOCAL_NETWORK` | Android 16+; open at target 36, gated from 37 |
+| Notification access | not a runtime permission: allow Droidleash in Notification access settings (button in the app) so it can tell SMS the phone's SMS app shows from messages filed into the Spam & blocked folder |
+
+`SMS_RECEIVED` reaches non-default SMS apps even for messages the default SMS app blocks as
+spam; the Telephony provider row carries no spam flag either. Droidleash therefore holds each
+incoming SMS briefly and forwards it only once the default SMS app posts its notification. A
+message the SMS app never notifies for (its spam folder) is dropped on the phone. Without
+notification access the app falls back to forwarding every SMS.
 
 Four things worth knowing, all learned the hard way:
 
