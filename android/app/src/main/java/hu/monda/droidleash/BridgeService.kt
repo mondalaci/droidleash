@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.util.Log
 import android.provider.CallLog
@@ -54,6 +55,10 @@ class BridgeService : Service() {
 
         const val CHANNEL = "bridge"
         private const val TAG = "Droidleash"
+        private const val MONITOR_MS = 5_000L
+        private const val HEARTBEAT_MS = 20_000L
+        private const val STALE_AFTER_MS = 55_000L
+        private const val CONNECT_STALL_MS = 20_000L
 
         @Volatile var status: String = "stopped"
             private set
@@ -85,10 +90,67 @@ class BridgeService : Service() {
     private var backoff = 1000L
     private var stopping = false
     private var reconnectScheduled = false
+    private var attemptStartedAt = 0L
+    private var lastSeen = 0L
+    private var lastPingSent = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val reconnectTask = Runnable {
         reconnectScheduled = false
         if (!stopping && socket == null) connect()
+    }
+
+    /**
+     * OkHttp callbacks arrive on its own threads and ConnectivityManager on another; all
+     * service state lives on the main thread, so every state change goes through here.
+     */
+    private fun onMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else handler.post(block)
+    }
+
+    /**
+     * Safety net for the states a callback should have ended but did not: a dead socket
+     * that never failed, a connect attempt that never timed out, or a retry task that was
+     * lost. Without this the service can sit in "offline" forever until someone opens it.
+     */
+    private val monitorTask = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            val now = SystemClock.elapsedRealtime()
+            if (connected) {
+                val ws = socket
+                if (ws == null) {
+                    connected = false
+                } else if (now - lastSeen > STALE_AFTER_MS) {
+                    Log.w(TAG, "socket silent for ${now - lastSeen}ms, reconnecting")
+                    socket = null
+                    connected = false
+                    attemptStartedAt = 0L
+                    ws.cancel()
+                    backoff = 1000L
+                    scheduleReconnect()
+                } else if (now - lastPingSent >= HEARTBEAT_MS) {
+                    lastPingSent = now
+                    ws.send(JSONObject().put("t", "ping").toString())
+                }
+            } else {
+                val ws = socket
+                if (ws == null) {
+                    // nothing is in flight and nothing is scheduled that we trust: try now
+                    handler.removeCallbacks(reconnectTask)
+                    reconnectScheduled = false
+                    backoff = 1000L
+                    connect()
+                } else if (attemptStartedAt > 0 && now - attemptStartedAt > CONNECT_STALL_MS) {
+                    Log.w(TAG, "connect attempt stalled, retrying")
+                    socket = null
+                    attemptStartedAt = 0L
+                    ws.cancel()
+                    backoff = 1000L
+                    scheduleReconnect()
+                }
+            }
+            handler.postDelayed(this, MONITOR_MS)
+        }
     }
 
     // call state
@@ -105,6 +167,7 @@ class BridgeService : Service() {
         if (prefs.configured()) connect()
         registerCallListener()
         registerNetworkCallback()
+        handler.postDelayed(monitorTask, MONITOR_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -112,6 +175,7 @@ class BridgeService : Service() {
             ACTION_STOP -> {
                 stopping = true
                 handler.removeCallbacks(reconnectTask)
+                handler.removeCallbacks(monitorTask)
                 reconnectScheduled = false
                 socket?.close(1000, "stopped")
                 socket = null
@@ -132,7 +196,12 @@ class BridgeService : Service() {
                 emit(JSONObject().put("t", "missed-call").put("sender", sender)
                     .put("ts", System.currentTimeMillis()))
             }
-            ACTION_START -> if (socket == null && !stopping) connect()
+            // opening the app is also how a stalled socket is nudged: start is not a no-op
+            // while a stale socket is still sitting in the slot
+            ACTION_START -> {
+                if (stopping) return START_STICKY
+                if (socket == null) connect() else if (!connected) reconnectNow()
+            }
             // Save & connect: drop whatever stale socket we still hold and try immediately
             // rather than sitting out a long backoff, with the new address/token loaded
             ACTION_RECONNECT -> reconnectNow()
@@ -177,6 +246,8 @@ class BridgeService : Service() {
         val old = socket
         socket = null
         connected = false
+        attemptStartedAt = 0L
+        lastSeen = 0L
         old?.close(1000, "reconnecting")
         connect()
     }
@@ -192,19 +263,24 @@ class BridgeService : Service() {
         val request = Request.Builder().url(url).build()
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (socket !== webSocket) { webSocket.cancel(); return }
-                Log.i(TAG, "socket open")
-                webSocket.send(JSONObject()
-                    .put("t", "hello")
-                    .put("token", prefs.token)
-                    .put("name", Build.MODEL)
-                    .put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
-                    .toString())
+                onMain {
+                    if (socket !== webSocket) { webSocket.cancel(); return@onMain }
+                    Log.i(TAG, "socket open")
+                    webSocket.send(JSONObject()
+                        .put("t", "hello")
+                        .put("token", prefs.token)
+                        .put("name", Build.MODEL)
+                        .put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                        .toString())
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (socket !== webSocket) return
-                handleMessage(text)
+                onMain {
+                    if (socket !== webSocket) return@onMain
+                    lastSeen = SystemClock.elapsedRealtime()
+                    handleMessage(text)
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -212,25 +288,34 @@ class BridgeService : Service() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (socket !== webSocket) return
-                Log.w(TAG, "socket failed: ${t.message}", t)
-                connected = false
-                socket = null
-                status = "offline: ${t.message ?: t::class.java.simpleName}"
-                updateNotification()
-                scheduleReconnect()
+                onMain {
+                    if (socket !== webSocket) return@onMain
+                    Log.w(TAG, "socket failed: ${t.message}", t)
+                    connected = false
+                    socket = null
+                    attemptStartedAt = 0L
+                    lastSeen = 0L
+                    status = "offline: ${t.message ?: t::class.java.simpleName}"
+                    updateNotification()
+                    scheduleReconnect()
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (socket !== webSocket) return
-                connected = false
-                socket = null
-                status = if (stopping) "stopped" else "closed: $reason"
-                updateNotification()
-                if (!stopping) scheduleReconnect()
+                onMain {
+                    if (socket !== webSocket) return@onMain
+                    connected = false
+                    socket = null
+                    attemptStartedAt = 0L
+                    lastSeen = 0L
+                    status = if (stopping) "stopped" else "closed: $reason"
+                    updateNotification()
+                    if (!stopping) scheduleReconnect()
+                }
             }
         })
         socket = ws
+        attemptStartedAt = SystemClock.elapsedRealtime()
     }
 
     private fun scheduleReconnect() {
@@ -246,16 +331,35 @@ class BridgeService : Service() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                Log.i(TAG, "LAN network available: $network")
-                if (!connected) reconnectNow()
+                onMain {
+                    Log.i(TAG, "LAN network available: $network")
+                    if (!connected) reconnectNow()
+                }
             }
 
             override fun onLost(network: Network) {
-                Log.i(TAG, "LAN network lost: $network")
-                if (!connected) return
-                // mark offline before cancelling so a returning network reconnects at once
-                connected = false
-                socket?.cancel()
+                onMain {
+                    Log.i(TAG, "LAN network lost: $network")
+                    if (connected) {
+                        // mark offline before cancelling so a returning network reconnects at once
+                        connected = false
+                        val ws = socket
+                        socket = null
+                        attemptStartedAt = 0L
+                        lastSeen = 0L
+                        ws?.cancel()
+                        backoff = 1000L
+                        scheduleReconnect()
+                    } else if (socket != null) {
+                        // a connect attempt on the network that just went away
+                        val ws = socket
+                        socket = null
+                        attemptStartedAt = 0L
+                        ws?.cancel()
+                        backoff = 1000L
+                        scheduleReconnect()
+                    }
+                }
             }
         }
         try {
@@ -278,6 +382,10 @@ class BridgeService : Service() {
                 Log.i(TAG, "authenticated")
                 connected = true
                 backoff = 1000L
+                attemptStartedAt = 0L
+                val now = SystemClock.elapsedRealtime()
+                lastSeen = now
+                lastPingSent = now
                 handler.removeCallbacks(reconnectTask)
                 reconnectScheduled = false
                 status = "connected to ${prefs.host}:${prefs.port}"
@@ -305,10 +413,20 @@ class BridgeService : Service() {
 
     private fun emit(payload: JSONObject) {
         val text = payload.toString()
-        val ws = socket
-        if (connected && ws != null) {
-            ws.send(text)
-        } else {
+        onMain {
+            val ws = socket
+            if (connected && ws != null) {
+                if (ws.send(text)) return@onMain
+                // socket looked open but refused the frame: drop it and queue the message
+                Log.w(TAG, "send failed, reconnecting")
+                socket = null
+                connected = false
+                attemptStartedAt = 0L
+                lastSeen = 0L
+                ws.cancel()
+                backoff = 1000L
+                scheduleReconnect()
+            }
             if (pending.size > 100) pending.removeFirst()
             pending.addLast(text)
             // a connect attempt already in flight will either authenticate or schedule its own retry
@@ -318,7 +436,13 @@ class BridgeService : Service() {
 
     private fun flushPending() {
         val ws = socket ?: return
-        while (pending.isNotEmpty()) ws.send(pending.removeFirst())
+        while (pending.isNotEmpty()) {
+            val text = pending.removeFirst()
+            if (!ws.send(text)) {
+                pending.addFirst(text)
+                return
+            }
+        }
     }
 
     // ---------------------------------------------------------------- phone book
@@ -338,9 +462,11 @@ class BridgeService : Service() {
         Thread {
             val list = Contacts.load(this)
             Log.i(TAG, "phone book: ${list.length()} contacts")
-            status = "connected to ${prefs.host}:${prefs.port} · ${list.length()} contacts"
-            updateNotification()
-            emit(JSONObject().put("t", "contacts").put("list", list))
+            onMain {
+                status = "connected to ${prefs.host}:${prefs.port} · ${list.length()} contacts"
+                updateNotification()
+                emit(JSONObject().put("t", "contacts").put("list", list))
+            }
         }.start()
     }
 
