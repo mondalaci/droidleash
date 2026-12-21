@@ -56,7 +56,9 @@ deliberate: the desktop app is finished and testable before the bridge exists.
 - **Missed calls** appear in the inbox and count toward the badge, but never pop a card. The
   phone syncs them from its call log on connect, after the desktop resumes and every few
   minutes, so calls that arrive while the PC is asleep still show up — and one stops counting
-  as soon as the phone's own call log has seen it.
+  as soon as the phone's own call log has seen it. Marking one read in the inbox (or marking
+  everything read) clears its `new` flag on the phone and dismisses the missed-call
+  notification there, so the two sides do not drift apart.
 - **SQLite persistence** via Node's built-in `node:sqlite` — no native module to rebuild.
 
 ## Running it
@@ -84,7 +86,7 @@ node cli.js autostart on           # start with the session, hidden; "off" remov
 ## Tests
 
 ```sh
-npm test        # 19 tests: token extraction, SQLite persistence, phone book, missed-call sync
+npm test        # 26 tests: token extraction, SQLite persistence, phone book, missed-call sync
 ```
 
 ## How it fits together
@@ -140,6 +142,14 @@ is not what the unread count is for.
 `{"cmd":"missed-read","call_ids":[…]}` does the same on the desktop over the socket
 (`node cli.js missed-read 383 381`), so the clearing is testable without a phone.
 
+The other direction runs when a missed call is read on the desktop: the phone clears the
+matching CallLog `new` flag and closes the dialer's missed-call notifications. The sender is
+sent along so only that caller's notification is dismissed when several are stacked.
+
+```json
+{"t":"missed-dismiss","calls":[{"call_id":384,"sender":"+36301234567"}]}
+```
+
 ## The Android app
 
 A sideloaded Kotlin app (`android/`) that keeps one WebSocket to the desktop and forwards
@@ -164,10 +174,11 @@ What it needs and why:
 | `RECEIVE_SMS` | `SMS_RECEIVED` still reaches sideloaded apps; only `SMS_DELIVER` is the default handler's |
 | `READ_SMS`, `SEND_SMS` | history and replies |
 | `READ_PHONE_STATE`, `READ_CALL_LOG` | missed calls (the state listener no longer reports numbers) |
+| `WRITE_CALL_LOG` | clear a missed call's `new` flag once it was read on the desktop |
 | `CALL_PHONE` | placing a call when the desktop asks |
 | `READ_CONTACTS` | the phone book behind the quick-call strip, photos included |
 | `ACCESS_LOCAL_NETWORK` | Android 16+; open at target 36, gated from 37 |
-| Notification access | not a runtime permission: allow Droidleash in Notification access settings (button in the app) so it can tell SMS the phone's SMS app shows from messages filed into the Spam & blocked folder |
+| Notification access | not a runtime permission: allow Droidleash in Notification access settings (button in the app) so it can tell SMS the phone's SMS app shows from messages filed into the Spam & blocked folder, and dismiss missed-call notifications read on the desktop |
 
 `SMS_RECEIVED` reaches non-default SMS apps even for messages the default SMS app blocks as
 spam; the Telephony provider row carries no spam flag either. Droidleash therefore holds each

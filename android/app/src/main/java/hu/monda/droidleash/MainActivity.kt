@@ -41,6 +41,7 @@ class MainActivity : android.app.Activity() {
         add(Manifest.permission.SEND_SMS)
         add(Manifest.permission.READ_PHONE_STATE)
         add(Manifest.permission.READ_CALL_LOG)
+        add(Manifest.permission.WRITE_CALL_LOG)
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -101,7 +102,8 @@ class MainActivity : android.app.Activity() {
             textSize = 12f
             text = "Desktop must be reachable on this network. " +
                 "The phone keeps a WebSocket open and forwards SMS as they arrive. " +
-                "Notification access lets it skip SMS that the phone's SMS app blocks as spam."
+                "Notification access lets it skip SMS that the phone's SMS app blocks as spam " +
+                "and dismiss missed-call notifications read on the desktop."
         }
         root.addView(note, rowParams())
 

@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -418,6 +419,7 @@ class BridgeService : Service() {
             "call" -> placeCall(msg.optString("number"))
             "sync-contacts" -> sendContacts()
             "sync-missed" -> syncMissedCalls()
+            "missed-dismiss" -> dismissMissedCalls(msg)
             "missed-ack" -> {
                 val id = msg.optLong("call_id", -1L)
                 var next = maxOf(prefs.missedCursor, id)
@@ -753,6 +755,55 @@ class BridgeService : Service() {
                 .put("ts", date)
                 .put("call_id", id))
         }
+    }
+
+    /**
+     * The desktop read these missed calls: clear their unread mark in the phone's call log
+     * and dismiss the corresponding missed-call notifications from the dialer/telecom.
+     */
+    private fun dismissMissedCalls(msg: JSONObject) {
+        val ids = mutableListOf<Long>()
+        val senders = mutableListOf<String>()
+        val calls = msg.optJSONArray("calls")
+        if (calls != null) {
+            for (i in 0 until calls.length()) {
+                val c = calls.optJSONObject(i) ?: continue
+                val id = c.optLong("call_id", -1L)
+                if (id >= 0) ids.add(id)
+                val sender = c.optString("sender", "")
+                if (sender.isNotEmpty()) senders.add(sender)
+            }
+        }
+        // tolerate the plain id form as well
+        msg.optJSONArray("call_ids")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val id = arr.optLong(i, -1L)
+                if (id >= 0 && !ids.contains(id)) ids.add(id)
+            }
+        }
+        if (ids.isNotEmpty()) {
+            val granted = ContextCompat.checkSelfPermission(
+                this, Manifest.permission.WRITE_CALL_LOG
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                try {
+                    val selection = "${CallLog.Calls._ID} IN (${ids.joinToString(",") { "?" }})"
+                    val values = ContentValues().apply { put(CallLog.Calls.NEW, 0) }
+                    contentResolver.update(
+                        CallLog.Calls.CONTENT_URI,
+                        values,
+                        selection,
+                        ids.map { it.toString() }.toTypedArray()
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "clearing missed call log failed: ${e.message}")
+                }
+            } else {
+                Log.w(TAG, "WRITE_CALL_LOG not granted; missed calls not cleared in call log")
+            }
+        }
+        val closed = SmsNotifyListener.dismissMissedCalls(this, senders)
+        Log.i(TAG, "missed calls dismissed: ${ids.size} call(s), $closed notification(s)")
     }
 
     /**

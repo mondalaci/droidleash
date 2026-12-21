@@ -157,6 +157,22 @@ test("a call the phone has acknowledged stops counting as unread", () => {
   db.close();
 });
 
+test("unread missed calls keep the phone-side ids and senders for dismissing", () => {
+  const { db } = tempDb();
+  const store = new Store(db);
+  store.add({ sender: "+36301234567", text: "", kind: "missed-call", ts: 1000, callId: 41 });
+  store.add({ sender: "+36307654321", text: "", kind: "missed-call", ts: 2000, callId: 42 });
+  store.add({ sender: "Anna", text: "Szia" });
+  store.markCallsRead([41]);
+
+  assert.deepStrictEqual(store.unreadCalls(), [
+    { id: 2, sender: "+36307654321", callId: 42 },
+  ]);
+  store.markRead(2);
+  assert.deepStrictEqual(store.unreadCalls(), []);
+  db.close();
+});
+
 test("an old database without call_id is migrated in place", () => {
   const { file, db } = tempDb();
   db.exec("DROP TABLE messages");

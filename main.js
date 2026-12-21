@@ -340,15 +340,31 @@ async function createIconRenderer() {
 
 // ---------------------------------------------------------------- actions
 
+function dismissMissedOnPhone(calls, why) {
+  if (!calls.length) return;
+  if (!bridgeConnected) {
+    console.log(`${calls.length} missed call(s) read (${why}); no phone connected to dismiss them`);
+    return;
+  }
+  const sent = bridge.dismissMissedCalls(calls);
+  if (sent) console.log(`${calls.length} missed call(s) dismissed on phone (${why})`);
+}
+
 function markAllRead(why = "command") {
+  const calls = store.unreadCalls();
   const n = store.markAllRead();
   console.log(`marked ${n} as read (${why})`);
+  dismissMissedOnPhone(calls, why);
   afterChange();
 }
 
 function markRead(id, why = "interaction") {
+  const msg = store.get(Number(id));
   if (store.markRead(id)) {
     console.log(`message ${id} read (${why})`);
+    if (msg && msg.kind === "missed-call" && msg.callId != null) {
+      dismissMissedOnPhone([{ callId: msg.callId, sender: msg.sender }], why);
+    }
     afterChange();
   }
 }

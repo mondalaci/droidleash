@@ -5,11 +5,14 @@ import android.app.NotificationManager
 import android.app.Person
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import java.util.ArrayDeque
 
 /**
@@ -26,11 +29,18 @@ class SmsNotifyListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         connected = true
+        instance = this
     }
 
     override fun onListenerDisconnected() {
         connected = false
+        instance = null
         super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -44,12 +54,132 @@ class SmsNotifyListener : NotificationListenerService() {
         BridgeService.onSmsNotification(pkg, texts)
     }
 
+    /**
+     * Dismiss missed-call notifications on the phone for calls read on the desktop.
+     * When senders are given, only notifications naming one of those numbers or their
+     * contacts are closed; with none, every missed-call notification is closed.
+     */
+    private fun closeMissedNotifications(senders: List<String>): Int {
+        val active = try { activeNotifications } catch (e: Exception) {
+            Log.w(TAG, "cannot read active notifications: ${e.message}")
+            return 0
+        } ?: return 0
+        val missed = active.filter { isMissedCallNotification(it) }
+        if (missed.isEmpty()) return 0
+        if (senders.isEmpty()) {
+            for (sbn in missed) cancelNotification(sbn.key)
+            return missed.size
+        }
+        val digits = senders.map { it.filter(Char::isDigit) }
+            .filter { it.length >= 5 }
+            .map { it.takeLast(9) }
+            .toSet()
+        val names = senders.flatMap { sender ->
+            listOfNotNull(sender.takeIf { !it.any(Char::isDigit) }, contactNameFor(sender))
+        }.map { normalize(it).lowercase() }.filter { it.isNotEmpty() }.toSet()
+        var closed = 0
+        for (sbn in missed) {
+            if (matchesCaller(sbn, digits, names)) {
+                cancelNotification(sbn.key)
+                closed++
+            }
+        }
+        // one missed call read and one missed notification showing: unambiguous even
+        // when the notification names a contact the lookup did not resolve
+        if (closed == 0 && missed.size == 1) {
+            cancelNotification(missed[0].key)
+            closed = 1
+        }
+        return closed
+    }
+
+    private fun isMissedCallNotification(sbn: StatusBarNotification): Boolean {
+        val pkg = sbn.packageName ?: return false
+        val dialer = pkg.contains("dialer") ||
+            pkg == "com.android.server.telecom" || pkg == "com.android.phone"
+        if (!dialer) return false
+        val channel = sbn.notification?.channelId ?: ""
+        if (channel.contains("missed", ignoreCase = true)) return true
+        val blob = notificationBlob(sbn).lowercase()
+        return blob.contains("missed") || blob.contains("nem fogadott") ||
+            blob.contains("kihagyott")
+    }
+
+    private fun matchesCaller(
+        sbn: StatusBarNotification,
+        digits: Set<String>,
+        names: Set<String>,
+    ): Boolean {
+        val blob = notificationBlob(sbn).lowercase()
+        val blobDigits = blob.filter(Char::isDigit)
+        if (digits.any { blobDigits.contains(it) }) return true
+        return names.any { blob.contains(it) }
+    }
+
+    private fun notificationBlob(sbn: StatusBarNotification): String {
+        val extras = sbn.notification?.extras
+        val parts = mutableListOf<String>()
+        parts.addAll(notificationTexts(extras))
+        @Suppress("DEPRECATION")
+        extras?.getParcelableArray(Notification.EXTRA_PEOPLE)?.forEach { item ->
+            when (item) {
+                is CharSequence -> parts.add(item.toString())
+                is Bundle -> {
+                    item.getCharSequence("name")?.let { parts.add(it.toString()) }
+                    item.getCharSequence("uri")?.let { parts.add(it.toString()) }
+                }
+            }
+        }
+        @Suppress("DEPRECATION")
+        extras?.getParcelableArrayList<Person>(Notification.EXTRA_PEOPLE_LIST)?.forEach { person ->
+            person.name?.let { parts.add(it.toString()) }
+            person.uri?.let { parts.add(it) }
+        }
+        return parts.joinToString("\n")
+    }
+
+    private fun contactNameFor(number: String): String? {
+        if (number.any(Char::isDigit).not()) return null
+        return try {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+            contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     companion object {
         private const val MAX_RECENT = 64
+        private const val TAG = "Droidleash"
         private val recent = ArrayDeque<Seen>()
+
+        @Volatile private var instance: SmsNotifyListener? = null
 
         @Volatile var connected = false
             private set
+
+        /** Close the phone's missed-call notifications for calls read on the desktop. */
+        fun dismissMissedCalls(context: Context, senders: List<String>): Int {
+            val svc = instance
+            if (svc == null) {
+                if (isAccessGranted(context)) {
+                    try {
+                        requestRebind(ComponentName(context, SmsNotifyListener::class.java))
+                    } catch (e: Exception) { /* next call once connected */ }
+                }
+                return 0
+            }
+            return try {
+                svc.closeMissedNotifications(senders)
+            } catch (e: Exception) {
+                Log.w(TAG, "dismissing missed calls failed: ${e.message}")
+                0
+            }
+        }
 
         fun isAccessGranted(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
