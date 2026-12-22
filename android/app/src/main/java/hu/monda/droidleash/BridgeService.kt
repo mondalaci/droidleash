@@ -63,7 +63,9 @@ class BridgeService : Service() {
         private const val HEARTBEAT_MS = 20_000L
         private const val STALE_AFTER_MS = 55_000L
         private const val CONNECT_STALL_MS = 20_000L
-        private const val SMS_NOTIFY_WAIT_MS = 6_000L
+        private const val SMS_RECENT_MS = 60_000L
+        private const val SMS_NOTIFY_WAIT_MS = 8_000L
+        private const val SMS_PENDING_TTL_MS = 120_000L
 
         @Volatile var status: String = "stopped"
             private set
@@ -74,6 +76,12 @@ class BridgeService : Service() {
         fun onSmsNotification(pkg: String, texts: List<String>) {
             val svc = instance ?: return
             svc.onMain { svc.handleSmsNotification(pkg, texts) }
+        }
+
+        /** Called when notification access binds, so pending SMS can see existing notifications. */
+        fun onNotificationsAvailable() {
+            val svc = instance ?: return
+            svc.onMain { svc.checkPendingSms() }
         }
 
         fun start(context: Context) {
@@ -103,7 +111,8 @@ class BridgeService : Service() {
         val sender: String,
         val text: String,
         val ts: Long,
-        var timeout: Runnable? = null,
+        var check: Runnable? = null,
+        var expiry: Runnable? = null,
     )
 
     @Volatile private var socket: WebSocket? = null
@@ -455,22 +464,38 @@ class BridgeService : Service() {
             NotificationListenerService.requestRebind(
                 ComponentName(this, SmsNotifyListener::class.java))
         }
-        // a notification can win the race against this broadcast
-        for (texts in SmsNotifyListener.recentFor(smsPkg, now - 3_000L)) {
+        // a notification can win the race against this broadcast, and an unread
+        // notification may have been posted before the listener callback arrived
+        for (texts in SmsNotifyListener.recentFor(smsPkg, now - SMS_RECENT_MS)) {
             if (SmsNotifyListener.matches(texts, sender, text)) {
                 emitSms(sender, text, now)
                 return
             }
         }
+        if (activeMatches(smsPkg, sender, text)) {
+            emitSms(sender, text, now)
+            return
+        }
         val entry = PendingSms(sender, text, now)
-        val timeout = Runnable {
-            if (pendingSms.remove(entry)) {
+        val check = Runnable {
+            if (pendingSms.contains(entry) && activeMatches(smsPkg, entry.sender, entry.text)) {
+                confirmSms(entry)
+            }
+        }
+        val expiry = Runnable {
+            if (!pendingSms.contains(entry)) return@Runnable
+            if (activeMatches(smsPkg, entry.sender, entry.text)) {
+                confirmSms(entry)
+            } else if (pendingSms.remove(entry)) {
+                entry.check?.let { handler.removeCallbacks(it) }
                 Log.i(TAG, "SMS from $sender not shown by SMS app; dropping as blocked/spam")
             }
         }
-        entry.timeout = timeout
+        entry.check = check
+        entry.expiry = expiry
         pendingSms.add(entry)
-        handler.postDelayed(timeout, SMS_NOTIFY_WAIT_MS)
+        handler.postDelayed(check, SMS_NOTIFY_WAIT_MS)
+        handler.postDelayed(expiry, SMS_PENDING_TTL_MS)
     }
 
     private fun handleSmsNotification(pkg: String, texts: List<String>) {
@@ -478,10 +503,25 @@ class BridgeService : Service() {
         if (pkg != smsPkg) return
         for (entry in pendingSms.toList()) {
             if (!SmsNotifyListener.matches(texts, entry.sender, entry.text)) continue
-            if (!pendingSms.remove(entry)) continue
-            entry.timeout?.let { handler.removeCallbacks(it) }
-            emitSms(entry.sender, entry.text, entry.ts)
+            confirmSms(entry)
         }
+    }
+
+    private fun checkPendingSms() {
+        val smsPkg = Telephony.Sms.getDefaultSmsPackage(this) ?: return
+        for (entry in pendingSms.toList()) {
+            if (activeMatches(smsPkg, entry.sender, entry.text)) confirmSms(entry)
+        }
+    }
+
+    private fun activeMatches(smsPkg: String, sender: String, text: String): Boolean =
+        SmsNotifyListener.activeFor(smsPkg).any { SmsNotifyListener.matches(it, sender, text) }
+
+    private fun confirmSms(entry: PendingSms) {
+        if (!pendingSms.remove(entry)) return
+        entry.check?.let { handler.removeCallbacks(it) }
+        entry.expiry?.let { handler.removeCallbacks(it) }
+        emitSms(entry.sender, entry.text, entry.ts)
     }
 
     private fun emitSms(sender: String, text: String, ts: Long) {

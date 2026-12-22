@@ -30,6 +30,7 @@ class SmsNotifyListener : NotificationListenerService() {
         super.onListenerConnected()
         connected = true
         instance = this
+        BridgeService.onNotificationsAvailable()
     }
 
     override fun onListenerDisconnected() {
@@ -198,6 +199,23 @@ class SmsNotifyListener : NotificationListenerService() {
 
         fun recentFor(pkg: String, since: Long): List<List<String>> = synchronized(recent) {
             recent.filter { it.pkg == pkg && it.at >= since }.map { it.texts }
+        }
+
+        /**
+         * Notifications the SMS app is still showing. An SMS can arrive while the listener
+         * was not bound (or its callback was missed), so the live callback is not the only
+         * proof that the SMS app surfaced a message.
+         */
+        fun activeFor(pkg: String): List<List<String>> {
+            val svc = instance ?: return emptyList()
+            return try {
+                svc.activeNotifications
+                    .filter { it.packageName == pkg }
+                    .map { notificationTexts(it.notification?.extras) }
+            } catch (e: Exception) {
+                Log.w(TAG, "cannot read active notifications: ${e.message}")
+                emptyList()
+            }
         }
 
         fun notificationTexts(extras: Bundle?): List<String> {
