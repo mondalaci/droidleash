@@ -529,9 +529,25 @@ $("qc-row").addEventListener("click", (ev) => {
   if (act.dataset.act === "sms") {
     window.sms.act({ action: "composeSender", sender: el.dataset.key });
   } else {
+    playCallRing(el);
     window.sms.act({ action: "callSender", sender: el.dataset.key });
   }
 });
+
+/** A green call badge that expands and fades over the avatar. */
+function playCallRing(el) {
+  const face = el.querySelector(".qc-face");
+  if (!face) return;
+  const r = face.getBoundingClientRect();
+  document.querySelectorAll(".qc-ring").forEach((n) => n.remove());
+  const ring = document.createElement("span");
+  ring.className = "qc-ring";
+  ring.innerHTML = PHONE;
+  ring.style.left = `${r.left + r.width / 2}px`;
+  ring.style.top = `${r.top + r.height / 2}px`;
+  document.body.appendChild(ring);
+  ring.addEventListener("animationend", () => ring.remove(), { once: true });
+}
 
 $("book-list").addEventListener("pointerdown", (ev) => {
   if (ev.target.closest("button")) return;   // row action icons are clicks, not drags
@@ -615,6 +631,8 @@ document.addEventListener("keydown", (e) => {
     if (p) {
       e.preventDefault();
       if (ctrlAlone) {
+        const el = $("qc-row").querySelector(`.qc[data-key="${CSS.escape(p.key)}"]`);
+        if (el) playCallRing(el);
         if (state.bridge) window.sms.act({ action: "callSender", sender: p.key });
         else setStatus("failed", "No phone to call from", 3500);
       } else {

@@ -341,6 +341,23 @@ body {
 body.ctrl .qc-call, body.alt .qc-sms { opacity: 1; pointer-events: auto; }
 .qc.off .qc-act { background: var(--off-badge-bg); cursor: default; }
 
+/* a call badge over the avatar: green circle with a handset, expanding and fading */
+.qc-ring {
+  position: fixed; z-index: 999;
+  width: 34px; height: 34px;
+  margin: -17px 0 0 -17px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: #22c55e; color: #fff;
+  pointer-events: none;
+  animation: qc-call-ring .75s ease-out forwards;
+}
+.qc-ring svg { width: 16px; height: 16px; fill: currentColor; }
+@keyframes qc-call-ring {
+  0%   { transform: scale(.65); opacity: .95; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
 /* the shortcut digit is always on the avatar: 1 through 9, 0 for the tenth */
 .qc-num {
   position: absolute; left: -4px; top: -4px;
